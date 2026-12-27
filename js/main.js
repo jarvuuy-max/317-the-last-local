@@ -1,5 +1,7 @@
 // 3:17 — The Last Local · main engine
-// First-person psychological horror. Three.js r160, procedural everything.
+// First-person psychological horror. Three.js r160. v2.0 realism: photo
+// PBR surfaces (CC0, see textures.js) + PMREM night environment, moon
+// shadows, wet-platform reflections; procedural fallback if photos fail.
 import * as THREE from 'three';
 import { STORY } from './story.js';
 import { GameAudio } from './audio.js';
@@ -109,7 +111,13 @@ async function init() {
   $('credits-body').innerHTML = (STORY.credits || []).map((s) => `<p>${s}</p>`).join('');
 
   setupRenderer();
-  tex = makeTextures(THREE);
+  setLoading(35);
+  tex = await makeTextures(THREE); // photo PBR overlay (live swap, fallback inside)
+  setLoading(70);
+  buildEnvironmentMap();
+  tex._swapListeners?.push((target) => {
+    for (const c of tex._clones || []) if (c.source === target.source) c.needsUpdate = true;
+  });
   buildWorld();
   signalman = createSignalman(THREE);
   signalman.group.position.copy(entity.pos);
@@ -130,7 +138,7 @@ async function init() {
     setQuality: (q) => { G.quality = q; applyQuality(); },
     envStats: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles,
       geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
-      quality: G.quality, colliders: colliders.length, lamps: lamps.length }) };
+      quality: G.quality, colliders: colliders.length, lamps: lamps.length, photos: tex.photoLoaded?.length ?? -1 }) };
 }
 
 function showNoGL() {
@@ -145,20 +153,27 @@ function setupRenderer() {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
+  renderer.toneMappingExposure = 1.22;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x101e1e);
-  scene.fog = new THREE.FogExp2(0x0d1512, 0.023);
+  scene.background = new THREE.Color(0x0c1618);
+  scene.fog = new THREE.FogExp2(0x0c1416, 0.0185);
   camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.08, 420);
   camera.position.set(-16, 2.0, 7.5);
   resize();
   addEventListener('resize', resize);
   // moon + ambient
-  scene.add(new THREE.HemisphereLight(0x3a4f63, 0x182014, 0.62));
-  const moon = new THREE.DirectionalLight(0x8fb0d8, 0.55);
+  scene.add(new THREE.HemisphereLight(0x40566e, 0x141c12, 0.5));
+  const moon = new THREE.DirectionalLight(0x9db8dc, 0.85);
   moon.position.set(-30, 42, 38);
+  moon.castShadow = true; // long blue shadows across the wet platform
+  moon.shadow.mapSize.set(2048, 2048);
+  moon.shadow.camera.left = -52; moon.shadow.camera.right = 52;
+  moon.shadow.camera.top = 34; moon.shadow.camera.bottom = -34;
+  moon.shadow.camera.near = 8; moon.shadow.camera.far = 130;
+  moon.shadow.bias = -0.0006; moon.shadow.normalBias = 0.03;
   scene.add(moon);
+  G.moon = moon;
   // flashlight
   torch = new THREE.SpotLight(0xffe2b0, 60, 34, 0.46, 0.45, 1.6);
   torch.castShadow = true;
@@ -184,6 +199,7 @@ function applyQuality() {
   const pr = q === 'low' ? 1 : q === 'medium' ? Math.min(devicePixelRatio, 1.5) : Math.min(devicePixelRatio, 2);
   renderer.setPixelRatio(pr);
   torch.castShadow = q !== 'low';
+  if (G.moon) G.moon.castShadow = q !== 'low';
   const sz = q === 'high' ? 2048 : 1024;
   if (torch.shadow.mapSize.x !== sz) { torch.shadow.mapSize.set(sz, sz); if (torch.shadow.map) { torch.shadow.map.dispose(); torch.shadow.map = null; } }
   if (rain) rain.visible = q !== 'low';
@@ -191,13 +207,52 @@ function applyQuality() {
   for (const s of ENV.sets) s.mesh.count = Math.min(s.counts[q] ?? s.counts.high, s.mesh.instanceMatrix.count);
   ENV.fogSprites.forEach((sp, i) => { sp.visible = q === 'high' || (q === 'medium' && i % 2 === 0); });
   if (ENV.splash) ENV.splash.mesh.visible = q !== 'low';
+  if (ENV.dust) ENV.dust.visible = q !== 'low';
 }
 
 // ---------------------------------------------------------------- world building
 function mat(map, opts = {}) {
-  return new THREE.MeshStandardMaterial({ map, roughness: 0.92, metalness: 0.02, ...opts });
+  return new THREE.MeshStandardMaterial({ map, roughness: 0.92, metalness: 0.02, envMapIntensity: 0.32, ...opts });
 }
-function rep(texture, x, y) { const t = texture.clone(); t.needsUpdate = true; t.repeat.set(x, y); return t; }
+// photo PBR material: diff + roughness + normal from textures.js overlay,
+// each at the same repeat; any missing map simply drops out (fallback).
+function pbrMat(key, rx = 1, ry = 1, opts = {}) {
+  const m = new THREE.MeshStandardMaterial({
+    map: rep(tex[key], rx, ry), roughness: 1, metalness: 0.02, envMapIntensity: 0.38, ...opts,
+  });
+  if (tex.roughs?.[key]) m.roughnessMap = rep(tex.roughs[key], rx, ry);
+  if (tex.normals?.[key]) {
+    m.normalMap = rep(tex.normals[key], rx, ry);
+    const ns = opts.normalScale ?? 0.75;
+    m.normalScale = new THREE.Vector2(ns, ns);
+  }
+  return m;
+}
+// PMREM night environment from the procedural sky + lamp/moon glows, so wet
+// stone, puddles and rail steel pick up real reflections (scene.environment).
+function buildEnvironmentMap() {
+  try {
+    const env = new THREE.Scene();
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(50, 24, 12),
+      new THREE.MeshBasicMaterial({ map: tex.sky, side: THREE.BackSide }));
+    env.add(dome);
+    const lampGlow = new THREE.Mesh(new THREE.SphereGeometry(2.2, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffa64d }));
+    lampGlow.position.set(6, 7, -14); env.add(lampGlow);
+    const lampGlow2 = lampGlow.clone(); lampGlow2.position.set(-18, 6, -10); env.add(lampGlow2);
+    const moonBall = new THREE.Mesh(new THREE.SphereGeometry(3, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0xcfe0f2 }));
+    moonBall.position.set(-22, 30, 27); env.add(moonBall);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(env, 0.05).texture;
+    pmrem.dispose();
+  } catch (e) { /* reflections are garnish; game runs without */ }
+}
+function rep(texture, x, y) {
+  const t = texture.clone(); t.needsUpdate = true; t.repeat.set(x, y);
+  if (tex) (tex._clones ||= []).push(t); // so late photo swaps re-upload clones
+  return t;
+}
 
 function box(x, y, z, w, h, d, material, collide = false, parent = scene) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
@@ -294,10 +349,13 @@ function instanced(geo, material, list, { shadow = false, receive = true } = {})
 }
 // wet ground material: colour + matching roughness map at same repeat
 function wetMat(map, roughMap, rx, ry, opts = {}) {
-  return new THREE.MeshStandardMaterial({
-    map: rep(map, rx, ry), roughnessMap: rep(roughMap, rx, ry),
-    roughness: 1, metalness: 0.04, ...opts,
+  const { normalMap, ...rest } = opts;
+  const m = new THREE.MeshStandardMaterial({
+    map: rep(map, rx, ry), roughnessMap: roughMap ? rep(roughMap, rx, ry) : null,
+    roughness: 1, metalness: 0.03, envMapIntensity: 0.75, ...rest,
   });
+  if (normalMap) { m.normalMap = rep(normalMap, rx, ry); m.normalScale = new THREE.Vector2(0.8, 0.8); }
+  return m;
 }
 
 function buildSky() {
@@ -340,21 +398,21 @@ function buildGround(M) {
     colors.set([tmp.r, tmp.g, tmp.b], i * 3);
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  const far = new THREE.Mesh(geo, wetMat(tex.grassGround, tex.grassGroundRough, 52, 38, { vertexColors: true }));
+  const far = new THREE.Mesh(geo, wetMat(tex.grassGround, tex.roughs?.grassGround || tex.grassGroundRough, 52, 38, { vertexColors: true, envMapIntensity: 0.25 }));
   far.position.set(0, -1.36, 20);
   far.receiveShadow = true;
   scene.add(far);
   // track bed: wide wet ballast apron under both tracks
-  const bed = plane(0, -1.24, 17, 230, 17.6, wetMat(tex.ballast, tex.ballastRough, 58, 4.4), 0, -Math.PI / 2);
+  const bed = plane(0, -1.24, 17, 230, 17.6, wetMat(tex.ballast, tex.roughs?.ballast || tex.ballastRough, 46, 3.6, { normalMap: tex.normals?.ballast, envMapIntensity: 0.45 }), 0, -Math.PI / 2);
   bed.receiveShadow = true;
   // cess path between platform foot and first track: churned wet earth
-  plane(0, -1.22, 10.4, 150, 2.4, wetMat(tex.wetEarth, tex.wetEarthRough, 42, 1), 0, -Math.PI / 2);
+  plane(0, -1.22, 10.4, 150, 2.4, wetMat(tex.wetEarth, tex.roughs?.wetEarth || tex.wetEarthRough, 42, 1, { normalMap: tex.normals?.wetEarth }), 0, -Math.PI / 2);
   // yard behind the buildings, raised earth bank with wet-earth top
-  const yardMat = wetMat(tex.wetEarth, tex.wetEarthRough, 26, 8);
+  const yardMat = wetMat(tex.wetEarth, tex.roughs?.wetEarth || tex.wetEarthRough, 26, 8, { normalMap: tex.normals?.wetEarth });
   box(0, -0.72, -26, 96, 1.32, 28, yardMat);
   // mud aprons at both platform ends (where carts and feet churn the ground)
   for (const sx of [-1, 1]) {
-    plane(sx * 44, -1.3, 4, 20, 24, wetMat(tex.wetEarth, tex.wetEarthRough, 6, 7), 0, -Math.PI / 2);
+    plane(sx * 44, -1.3, 4, 20, 24, wetMat(tex.wetEarth, tex.roughs?.wetEarth || tex.wetEarthRough, 6, 7, { normalMap: tex.normals?.wetEarth }), 0, -Math.PI / 2);
     // ramp down from each platform end
     const ramp = box(sx * 38.6, -0.72, 3.5, 5.6, 0.35, 9.5, M.platform);
     ramp.rotation.z = sx * 0.21;
@@ -364,28 +422,29 @@ function buildGround(M) {
 
 function buildWorld() {
   const M = {
-    concrete: mat(rep(tex.concrete, 18, 4)),
-    platform: wetMat(tex.platformStone, tex.platformStoneRough, 24, 4),
-    plaster: mat(rep(tex.wallPlaster, 3, 1.4)),
-    green: mat(rep(tex.wallGreen, 3, 1)),
-    brick: mat(rep(tex.brick, 4, 2)),
-    rust: mat(tex.rustMetal, { roughness: 0.7, metalness: 0.35 }),
-    corrugated: mat(rep(tex.corrugated, 10, 2), { roughness: 0.65, metalness: 0.3 }),
-    wood: mat(tex.wood), woodDark: mat(tex.woodDark),
-    marble: mat(rep(tex.marbleFloor, 4, 4)),
-    tiles: mat(rep(tex.tiles, 3, 2)),
-    ballast: wetMat(tex.ballast, tex.ballastRough, 30, 3),
-    bark: mat(rep(tex.bark, 2, 2), { roughness: 1 }),
+    concrete: pbrMat('concrete', 18, 4),
+    platform: wetMat(tex.platformStone, tex.roughs?.platformStone || tex.platformStoneRough, 24, 4, { normalMap: tex.normals?.platformStone, envMapIntensity: 0.95 }),
+    plaster: pbrMat('wallPlaster', 4, 1),
+    plasterDamaged: pbrMat('plasterDamaged', 3, 1.2, { normalScale: 0.9 }),
+    green: pbrMat('wallGreen', 4, 1),
+    brick: pbrMat('brick', 5, 2.2, { normalScale: 0.9 }),
+    rust: pbrMat('rustMetal', 1, 1, { metalness: 0.45, envMapIntensity: 0.55 }),
+    corrugated: pbrMat('corrugated', 16, 2.4, { metalness: 0.35, envMapIntensity: 0.6 }),
+    wood: pbrMat('wood', 1, 1), woodDark: pbrMat('woodDark', 1, 1),
+    marble: pbrMat('marbleFloor', 5, 5, { envMapIntensity: 0.7 }),
+    tiles: pbrMat('tiles', 3, 2, { envMapIntensity: 0.6 }),
+    ballast: wetMat(tex.ballast, tex.roughs?.ballast || tex.ballastRough, 30, 3, { normalMap: tex.normals?.ballast, envMapIntensity: 0.45 }),
+    bark: pbrMat('bark', 2, 2),
     sack: mat(tex.sackcloth, { roughness: 0.98 }),
     leaf: new THREE.MeshStandardMaterial({ map: tex.leafCluster, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 1 }),
     tuft: new THREE.MeshStandardMaterial({ map: tex.grassTuft, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 1 }),
-    roof: mat(rep(tex.roofTiles, 12, 3)),
+    roof: pbrMat('roofTiles', 12, 3),
     paper: mat(tex.paper),
-    iron: new THREE.MeshStandardMaterial({ color: 0x2b2f2e, roughness: 0.55, metalness: 0.7 }),
-    railSteel: new THREE.MeshStandardMaterial({ color: 0x9aa4a8, roughness: 0.28, metalness: 0.95 }),
+    iron: new THREE.MeshStandardMaterial({ color: 0x2b2f2e, roughness: 0.5, metalness: 0.75, envMapIntensity: 0.8 }),
+    railSteel: new THREE.MeshStandardMaterial({ color: 0x8f9a9e, roughness: 0.24, metalness: 0.95, envMapIntensity: 1.2 }),
     dark: new THREE.MeshStandardMaterial({ color: 0x10130f, roughness: 1 }),
-    creamPaint: new THREE.MeshStandardMaterial({ color: 0xcbbd97, roughness: 0.8 }),
-    redPaint: new THREE.MeshStandardMaterial({ color: 0x6e2a1c, roughness: 0.8 }),
+    creamPaint: new THREE.MeshStandardMaterial({ color: 0x9c9076, roughness: 0.92, envMapIntensity: 0.3 }),
+    redPaint: new THREE.MeshStandardMaterial({ color: 0x55241a, roughness: 0.92, envMapIntensity: 0.3 }),
   };
   G.M = M;
 
@@ -469,6 +528,7 @@ function buildWorld() {
 
   furnish(M);
   buildProps(M);
+  buildRealismDetails(M);
   buildEnvironment(M);
   // all window + grille bars in one instanced draw
   instanced(new THREE.CylinderGeometry(0.018, 0.018, 1, 5), M.iron, BAR_SPOTS);
@@ -487,9 +547,12 @@ function buildRoom(x1, x2, z1, z2, M, { doorX, name, wide = 1.15 }) {
   };
   seg(x1, doorX - wide / 2); seg(doorX + wide / 2, x2);
   box(doorX, (h + 2.5) / 2, z2, wide, h - 2.5, t, front); // lintel
-  wall((x1 + x2) / 2, z1, x2 - x1, t, h, M.brick);        // back
-  wall(x1, (z1 + z2) / 2, t, z2 - z1, h, M.plaster);      // sides
-  wall(x2, (z1 + z2) / 2, t, z2 - z1, h, M.plaster);
+  wall((x1 + x2) / 2, z1, x2 - x1, t, h, name === 'godown' || name === 'toilets' ? M.brick : M.plasterDamaged); // back
+  wall(x1, (z1 + z2) / 2, t, z2 - z1, h, M.plasterDamaged); // sides
+  wall(x2, (z1 + z2) / 2, t, z2 - z1, h, M.plasterDamaged);
+  // ceiling: dark corrugated/asbestos sheet underside (not roof tiles)
+  const ceil = plane((x1 + x2) / 2, 4.36, (z1 + z2) / 2, x2 - x1, z2 - z1, M.corrugated, 0, Math.PI / 2);
+  ceil.castShadow = false;
   // floor
   const floorMat = name === 'waiting' || name === 'office' ? M.marble : name === 'toilets' ? M.tiles : M.concrete;
   plane((x1 + x2) / 2, 0.02, (z1 + z2) / 2, x2 - x1, z2 - z1, floorMat, 0, -Math.PI / 2);
@@ -510,7 +573,7 @@ function buildRoom(x1, x2, z1, z2, M, { doorX, name, wide = 1.15 }) {
 
 function makeDoor(x, z, wide, name, M) {
   const pivot = new THREE.Group(); pivot.position.set(x - wide / 2, 0, z); scene.add(pivot);
-  const doorMat = new THREE.MeshStandardMaterial({ map: tex.doorWood, roughness: 0.85 });
+  const doorMat = pbrMat('doorWood', 1, 1);
   const leaf = box(wide / 2, 1.25, 0, wide, 2.5, 0.09, doorMat, false, pivot);
   const knob = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), M.rust);
   knob.position.set(wide - 0.16, 1.15, 0.1); pivot.add(knob);
@@ -530,9 +593,10 @@ function addLamp(x, y, z, lit, color = 0xffb45e) {
   const bulbMat = new THREE.MeshStandardMaterial({ color: 0x554a33, emissive: color, emissiveIntensity: lit ? 2.4 : 0.05 });
   const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 10), bulbMat);
   bulb.position.y = -0.05; g.add(bulb);
-  const light = new THREE.PointLight(color, lit ? 26 : 0, 17, 1.9);
+  const light = new THREE.PointLight(color, lit ? 26 : 0, 19, 1.85);
   light.position.y = -0.15; g.add(light);
-  const lamp = { group: g, light, bulbMat, base: lit ? 26 : 0, x, z, flickerSeed: Math.random() * 100 };
+  const glow = glowSprite(color, 1.5); glow.position.y = -0.06; glow.material.opacity = lit ? 0.5 : 0; g.add(glow);
+  const lamp = { group: g, light, bulbMat, glow, base: lit ? 26 : 0, x, z, flickerSeed: Math.random() * 100 };
   lamps.push(lamp); flickerLights.push(lamp);
   return lamp;
 }
@@ -548,7 +612,7 @@ function bench(x, z, ry, M) {
 }
 function almirah(x, z, ry, M, id) {
   const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = ry; scene.add(g);
-  box(0, 1.0, 0, 1.05, 2.0, 0.55, mat(tex.rustMetal, { color: 0x8a9a8c, roughness: 0.6, metalness: 0.4 }), false, g);
+  box(0, 1.0, 0, 1.05, 2.0, 0.55, pbrMat('rustMetal', 1, 1, { color: 0xc4d2c2, metalness: 0.4 }), false, g);
   box(-0.26, 1.0, 0.29, 0.48, 1.86, 0.03, M.iron, false, g);
   box(0.26, 1.0, 0.29, 0.48, 1.86, 0.03, M.iron, false, g);
   colliders.push({ minX: x - 0.6, maxX: x + 0.6, minZ: z - 0.42, maxZ: z + 0.42 });
@@ -603,7 +667,7 @@ function furnish(M) {
   const handle = box(1.35, 0.42, 0, 0.85, 0.06, 0.06, M.iron, false, tr);
   handle.rotation.z = -0.35;
   box(1.72, 0.28, 0, 0.06, 0.06, 0.7, M.iron, false, tr);
-  box(-0.3, 0.85, 0, 0.85, 0.55, 0.6, mat(tex.rustMetal, { color: 0x7a6a4a }), false, tr); // trunk
+  box(-0.3, 0.85, 0, 0.85, 0.55, 0.6, pbrMat('rustMetal', 1, 1, { color: 0xbfae8e, metalness: 0.35 }), false, tr); // trunk
   box(0.55, 0.78, 0.1, 0.6, 0.42, 0.45, M.redPaint, false, tr);
   colliders.push({ minX: 9.9, maxX: 12.1, minZ: 5.7, maxZ: 7.1 });
   crates(-27, 6.8, 4, M); crates(22.5, 1.2, 3, M); crates(-31.5, 5.5, 3, M);
@@ -703,6 +767,87 @@ function addInteriorLight(x, z) {
   return lamp;
 }
 
+
+// ---- v2.0 realism details: framed real station photographs, extra
+// Hindi/English signage, sagging cables, debris, damp decals, dust.
+// Decoration only: no colliders, nothing on objective paths.
+function buildRealismDetails(M) {
+  const rng = mulberry(20261227);
+  // framed prints of real Indian stations (CC BY / CC BY-SA, see licenses)
+  const prints = [
+    ['darjeeling', -13.5, 2.35, -11.8, 2.1, 0.95],
+    ['howrah', -1.6, 2.35, -11.8, 1.9, 1.42],
+    ['hyderabad', -23.5, 2.4, -11.8, 2.0, 0.9],
+    ['bandra', 28, 2.3, -9.8, 0.95, 1.27],
+  ];
+  for (const [key, x, y, z, w, h] of prints) {
+    if (!tex.photos?.[key]) continue;
+    box(x, y, z - 0.035, w + 0.12, h + 0.12, 0.05, M.woodDark);
+    const print = plane(x, y, z, w, h, new THREE.MeshStandardMaterial({
+      map: tex.photos[key], roughness: 0.55, envMapIntensity: 0.5 }));
+    print.rotation.z = (rng() - 0.5) * 0.02; // hung slightly crooked, decades ago
+  }
+  // more hand-painted boards, Hindi first like the real thing
+  sign('धूम्रपान निषेध', 'NO SMOKING', -17.4, 2.62, -1.78, 2.3, 0, { bg: '#5a1f14' });
+  sign('कृपया टिकट लें', 'PLEASE TAKE TICKET', -26.8, 2.62, -1.78, 2.6);
+  sign('पेयजल', 'DRINKING WATER', 10.6, 2.62, -1.78, 2.3);
+  sign('सामान घर', 'CLOAK ROOM', -8.2, 2.62, -1.78, 2.3);
+  // sagging cables: along the canopy pillars and the station wall
+  const cableMat = new THREE.MeshStandardMaterial({ color: 0x0d0f0e, roughness: 0.9 });
+  const cable = (a, b, sag) => {
+    const mid = a.clone().lerp(b, 0.5); mid.y -= sag;
+    const curve = new THREE.QuadraticBezierCurve3(a, mid, b);
+    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.016, 5), cableMat);
+    tube.castShadow = false; scene.add(tube);
+  };
+  for (let x = -30; x < 24; x += 6)
+    cable(new THREE.Vector3(x, 4.02, 5.6), new THREE.Vector3(x + 6, 4.02, 5.6), 0.34);
+  for (let x = -33; x < 30; x += 7)
+    cable(new THREE.Vector3(x, 3.92, -1.68), new THREE.Vector3(x + 7, 3.92, -1.68), 0.26);
+  cable(new THREE.Vector3(24.5, 4.4, 9.8), new THREE.Vector3(28, 3.9, -1.68), 0.5); // to signal post
+  // debris: broken brick, stone chips, crumpled scraps along the wall base
+  const debris = [];
+  for (let i = 0; i < 110; i++) {
+    const alongWall = rng() < 0.62;
+    debris.push({
+      p: [-34 + rng() * 68, 0.035, alongWall ? -1.45 + rng() * 0.7 : 8.35 + rng() * 0.55],
+      r: [rng() * 0.6, rng() * 6.28, rng() * 0.6],
+      s: [0.05 + rng() * 0.16, 0.03 + rng() * 0.07, 0.05 + rng() * 0.13],
+      c: new THREE.Color().setHSL(0.05 + rng() * 0.06, 0.25 + rng() * 0.3, 0.16 + rng() * 0.3),
+    });
+  }
+  const debrisMesh = instanced(new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshStandardMaterial({ roughness: 0.98 }), debris);
+  debrisMesh.castShadow = false;
+  envSet(debrisMesh, debris.length, 80, 40);
+  // damp / soot decals bleeding up the front wall and under the canopy
+  const decalMat = new THREE.MeshBasicMaterial({
+    map: tex.fogPuff, color: 0x0a0d09, transparent: true, opacity: 0.42,
+    depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1,
+  });
+  for (let i = 0; i < 16; i++) {
+    const d = plane(-33 + rng() * 65, 0.55 + rng() * 0.5, -1.8, 2.2 + rng() * 2.6, 1.1 + rng() * 0.9, decalMat);
+    d.renderOrder = 2; d.castShadow = false;
+  }
+  for (let i = 0; i < 8; i++) { // streaks under windows
+    const d = plane(-30 + rng() * 58, 1.45, -1.8, 0.7 + rng() * 0.5, 1.6, decalMat);
+    d.renderOrder = 2; d.castShadow = false;
+  }
+  // dust motes hanging in the still air over the platform
+  const N = 320, pos = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    pos[i * 3] = -32 + rng() * 62;
+    pos[i * 3 + 1] = 0.3 + rng() * 3.1;
+    pos[i * 3 + 2] = -1 + rng() * 9;
+  }
+  const dustGeo = new THREE.BufferGeometry();
+  dustGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  ENV.dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({
+    color: 0xd8c9a3, size: 0.05, map: tex.fogPuff, transparent: true, opacity: 0.3, depthWrite: false }));
+  ENV.dustBase = pos.slice();
+  scene.add(ENV.dust);
+}
+
 function buildProps(M) {
   // notice boards + documents on walls (interactables added later)
   box(-5.2, 1.9, -1.84, 1.3, 1.7, 0.08, M.woodDark);
@@ -716,7 +861,8 @@ function buildProps(M) {
   // puddles: irregular mirror-smooth shapes, merged into one mesh.
   // [x, y, z, radius] — platform first, then the land around it.
   const puddleMat = new THREE.MeshStandardMaterial({
-    color: 0x1e2a34, roughness: 0.1, metalness: 0.12,
+    color: 0x2a3844, roughness: 0.07, metalness: 0.0, envMapIntensity: 2.1,
+    transparent: true, opacity: 0.9,
     polygonOffset: true, polygonOffsetFactor: -2,
   });
   const PUDDLES = [
@@ -817,7 +963,7 @@ function buildEnvironment(M) {
     canopyGeo.computeVertexNormals();
   }
   const canopy = instanced(canopyGeo,
-    new THREE.MeshStandardMaterial({ roughness: 1, flatShading: true }), canopyList);
+    new THREE.MeshStandardMaterial({ color: 0x77856f, roughness: 1, flatShading: true }), canopyList);
   envSet(canopy, canopyList.length, canopyCum[78], canopyCum[48]);
 
   // ---------- dead trees: recursive bare branches, one instanced set ----------
@@ -864,7 +1010,7 @@ function buildEnvironment(M) {
   for (let i = 0; i < 18; i++) addBush(R(-60, 60), -1.36, R(27, 34));          // beyond tracks
   bushList.sort((a, b) => Math.hypot(a.p[0], a.p[2] - 4) - Math.hypot(b.p[0], b.p[2] - 4));
   const bushes = instanced(canopyGeo,
-    new THREE.MeshStandardMaterial({ roughness: 1, flatShading: true }), bushList);
+    new THREE.MeshStandardMaterial({ color: 0x77856f, roughness: 1, flatShading: true }), bushList);
   envSet(bushes, bushList.length, 86, 46);
 
   // ---------- grass tufts (crossed alpha planes) ----------
@@ -978,7 +1124,7 @@ function buildEnvProps(M, rng, R, pickR) {
     }
     const hnd = box(-1.45, 0.5, 0, 0.95, 0.06, 0.06, M.iron, false, tr); hnd.rotation.z = 0.3;
     box(-1.86, 0.64, 0, 0.06, 0.06, 0.72, M.iron, false, tr);
-    box(-0.35, 0.92, 0, 1.0, 0.68, 0.72, mat(tex.rustMetal, { color: 0x6a7a72, roughness: 0.55, metalness: 0.4 }), false, tr);
+    box(-0.35, 0.92, 0, 1.0, 0.68, 0.72, pbrMat('rustMetal', 1, 1, { color: 0xaec2b4, metalness: 0.4 }), false, tr);
     box(0.62, 0.85, 0.05, 0.72, 0.52, 0.55, M.redPaint, false, tr);
     const roll = cyl(0.1, 1.42, -0.1, 0.17, 0.17, 1.15, M.sack, 10, tr); roll.rotation.z = Math.PI / 2; // bedroll
     addCol(18.6, 7.85, 1.35, 0.85);
@@ -1496,7 +1642,7 @@ function setupRain() {
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
-  rain = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x8fa8b8, size: 0.055, transparent: true, opacity: 0.55, depthWrite: false }));
+  rain = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x9db4c4, size: 0.09, map: tex.fogPuff, transparent: true, opacity: 0.4, depthWrite: false }));
   scene.add(rain);
 }
 
@@ -1711,8 +1857,9 @@ function updateEntity(dt, t) {
       break;
     }
     case 'stalk': {
-      // keep distance, watch from the dark
-      if (pDist > 17) { moveTarget = player.pos; speed = diff.patrol * 1.25; }
+      // keep distance, watch from the dark. v2.0 statue rule: while the
+      // player is actually looking at him, he does not move at all.
+      if (pDist > 17 && !playerObservingGhost()) { moveTarget = player.pos; speed = diff.patrol * 1.25; }
       else if (pDist < 10) { moveTarget = null; faceToward(e, player.pos, dt, 1.6); }
       else { moveTarget = null; faceToward(e, player.pos, dt, 1.2); }
       if (seesPlayer && pDist < 11) { e.state = 'chase'; onChaseStart(); }
@@ -1761,7 +1908,17 @@ function updateEntity(dt, t) {
   const aggro = e.state === 'chase' ? 1 : e.state === 'stalk' ? 0.55 : e.state === 'search' ? 0.4 : 0.15;
   signalman.setAggression(aggro);
   signalman.setLampColor(e.state === 'chase' ? 0xff2010 : G.trainState !== 'away' ? 0x2aff66 : 0xffb45e);
+  // v2.0 ghost hooks (entity.js/audio.js own the behaviour; main only
+  // feeds context): statue/twitch animation, presence vignette/FOV, and
+  // proximity+looking audio all key off this one call.
+  signalman.setContext({
+    camera, playerPos: player.pos, state: e.state, active: G.entityActive,
+    hiding: G.hiding, visible: !losBlocked(e.pos, player.pos),
+    reducedFlashing: !!G.settings?.reducedFlashing,
+  });
   signalman.update(dt, t, e.speed01);
+  audio.setGhostPresence?.(signalman.getPresence());
+  ghostReposition(dt);
   // danger audio + torch interference
   const danger = !G.entityActive ? 0 : e.state === 'chase' ? clamp(1.15 - pDist / 22, 0.35, 1)
     : clamp(1 - pDist / 26, 0, 0.75) * (e.state === 'dormant' ? 0 : 1);
@@ -1785,6 +1942,48 @@ function vanishEntity(quiet = false) {
   entity.pos.copy(spot);
   if (!quiet) { G.entityFlicker = 0.8; }
 }
+// v2.0: is the player actually looking at him right now? (In view cone,
+// line of sight clear, close enough to resolve.) Drives the statue rule
+// in stalk and gates unobserved repositioning below.
+function playerObservingGhost() {
+  if (!G.entityActive || !camera) return false;
+  const pDist = dist2D(player.pos, entity.pos);
+  if (pDist > 28 || pDist < 0.01) return false;
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  const dot = (dir.x * (entity.pos.x - player.pos.x)
+    + dir.z * (entity.pos.z - player.pos.z)) / pDist;
+  return dot > 0.72 && !losBlocked(entity.pos, player.pos);
+}
+// v2.0: while unobserved he does not walk to his next haunt — he is simply
+// elsewhere when you look back. Stalk: reappears at a waypoint 11.5-15 m
+// away, out of sight (never inside the 11 m chase trigger). Patrol: if he
+// has been far away and unseen for a while, he closes to 17-24 m so the
+// pressure never fully leaves. Never during chase/search/scripted, never
+// while hiding (almirahs stay fair), 16 s cooldown, chain-rattle cue.
+function ghostReposition(dt) {
+  const e = entity;
+  if (!G.entityActive || G.hiding || G.mode !== 'playing') { e.unobsT = 0; return; }
+  e.reposCd = Math.max(0, (e.reposCd || 0) - dt);
+  if (playerObservingGhost()) { e.unobsT = 0; return; }
+  e.unobsT = (e.unobsT || 0) + dt;
+  const pDist = dist2D(player.pos, e.pos);
+  const canStalk = e.state === 'stalk' && e.unobsT > 3.5 && pDist > 12;
+  const canPatrol = e.state === 'patrol' && e.unobsT > 6 && pDist > 30;
+  if ((!canStalk && !canPatrol) || e.reposCd > 0) return;
+  const lo = canStalk ? 11.5 : 17;
+  const hi = canStalk ? 15 : 24;
+  const spots = WAYPOINTS.filter((w) => {
+    const d = dist2D(w, player.pos);
+    return d >= lo && d <= hi && losBlocked(w, player.pos);
+  });
+  if (!spots.length) return;
+  e.pos.copy(spots[Math.floor(Math.random() * spots.length)]);
+  e.unobsT = 0;
+  e.reposCd = 16;
+  G.entityFlicker = Math.max(G.entityFlicker || 0, 0.35);
+  audio.ghostVanish?.(rand(-0.6, 0.6));
+}
 function onChaseStart() {
   audio.stinger(false);
   if (G.settings.subtitles) ui.subtitle('[the lamp turns red]', 2200);
@@ -1799,8 +1998,11 @@ function catchPlayer() {
   entity.pos.copy(player.pos).add(dir.multiplyScalar(0.85)); entity.pos.y = 0;
   signalman.group.position.copy(entity.pos);
   signalman.group.rotation.y = Math.atan2(player.pos.x - entity.pos.x, player.pos.z - entity.pos.z);
-  signalman.scarePose();
+  signalman.scarePose(!!G.settings.reducedFlashing);
   signalman.setLampColor(0xff2010);
+  // v2.0: the torch gutters as he takes you — his red lamp is the key
+  // light for the scare, not a blown-out white chest at 0.85 m.
+  if (torch) torch.intensity = Math.min(torch.intensity, 14);
   ui.damageFlash();
   setTimeout(() => gameOver('caught'), G.settings.reducedFlashing ? 500 : 950);
 }
@@ -2313,6 +2515,7 @@ function tick() {
     l.light.intensity = v;
     l.bulbMat.emissiveIntensity = v > 0.5 ? 2.4 * (v / Math.max(l.base, 1)) : 0.05;
     if (l.pool) l.pool.material.opacity = 0.13 * clamp(v / 26, 0, 1);
+    if (l.glow) l.glow.material.opacity = 0.5 * clamp(v / 26, 0, 1);
   }
   if (ENV.signalPool && G.signalLampMat)
     ENV.signalPool.material.color.copy(G.signalLampMat.emissive);
@@ -2322,6 +2525,15 @@ function tick() {
     sp.position.x += sp.userData.vx * dt;
     if (sp.position.x > 88) sp.position.x = -88;
     if (sp.position.x < -88) sp.position.x = 88;
+  }
+  // dust motes drifting in the lamp light
+  if (ENV.dust && ENV.dust.visible) {
+    const p = ENV.dust.geometry.attributes.position, base = ENV.dustBase;
+    for (let i = 0; i < p.count; i++) {
+      p.setY(i, base[i * 3 + 1] + Math.sin(t * 0.35 + i * 1.7) * 0.16);
+      p.setX(i, base[i * 3] + Math.sin(t * 0.11 + i) * 0.35);
+    }
+    p.needsUpdate = true;
   }
   // rain splash rings
   if (ENV.splash && ENV.splash.mesh.visible) {

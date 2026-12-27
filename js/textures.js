@@ -1,6 +1,11 @@
-// textures.js — all-procedural canvas textures for "3:17 — The Last Local".
-// Aged Indian railway station at night: cream plaster, bottle green,
-// oxide red, soot, monsoon damp. No external assets, no real branding.
+// textures.js — photo PBR textures (v2.0 realism) over procedural fallback
+// for "3:17 — The Last Local". Surface photos: Poly Haven CC0 sets via
+// Wikimedia Commons, graded/processed into assets/textures/ (full source +
+// license list in hidden_files/v2-licenses.md of the goal workspace).
+// Framed prints are real Indian station photographs (CC BY / CC BY-SA).
+// If any photo fails to load, the procedural canvas texture stays in place,
+// so the game still runs from a bare checkout. Signage/posters/clock stay
+// procedural: fictional station, no real branding.
 
 const CREAM = '#d8c9a3';
 const CREAM_LIGHT = '#e9dcba';
@@ -1809,7 +1814,7 @@ function finishDataTexture(THREE, canvas) {
 }
 
 // ---------- public API ----------
-export function makeTextures(THREE) {
+export async function makeTextures(THREE) {
   let seed = 3171911;
   const build = (w, h, painter) => {
     const [canvas, ctx] = makeCanvas(w, h);
@@ -1864,5 +1869,100 @@ export function makeTextures(THREE) {
       return makeSignTexture(THREE, text, sub, opts, seed += 104729);
     },
   };
+  await overlayPhotoTextures(THREE, textures);
   return textures;
+}
+
+// ---------- v2.0 photo PBR overlay ----------
+// key in `textures` -> [diff, rough, normal] files under assets/textures/.
+// rough/normal land in textures.roughs[key] / textures.normals[key] for
+// main.js pbrMat(); diff replaces the procedural map in place.
+const PHOTO_SETS = {
+  platformStone: ['platform-diff.jpg', 'platform-rough.jpg', 'platform-normal.jpg'],
+  wallPlaster: ['plaster-cream-diff.jpg', 'painted-rough.jpg', 'painted-normal.jpg'],
+  plasterDamaged: ['plaster-diff.jpg', 'plaster-rough.jpg', 'plaster-normal.jpg'],
+  wallGreen: ['painted-green-diff.jpg', 'painted-rough.jpg', 'painted-normal.jpg'],
+  brick: ['brick-diff.jpg', 'brick-rough.jpg', 'brick-normal.jpg'],
+  ballast: ['ballast-diff.jpg', 'ballast-rough.jpg', 'ballast-normal.jpg'],
+  rustMetal: ['rust-diff.jpg', 'rust-rough.jpg', 'rust-normal.jpg'],
+  corrugated: ['corrugated-diff.jpg', 'corrugated-rough.jpg', 'corrugated-normal.jpg'],
+  wood: ['wood-diff.jpg', 'wood-rough.jpg', 'wood-normal.jpg'],
+  woodDark: ['wood-dark-diff.jpg', 'wood-rough.jpg', 'wood-normal.jpg'],
+  doorWood: ['door-diff.jpg', 'wood-rough.jpg', 'wood-normal.jpg'],
+  marbleFloor: ['terrazzo-diff.jpg', 'terrazzo-rough.jpg', 'terrazzo-normal.jpg'],
+  tiles: ['tiles-diff.jpg', 'tiles-rough.jpg', 'tiles-normal.jpg'],
+  wetEarth: ['dirt-diff.jpg', 'dirt-rough.jpg', 'dirt-normal.jpg'],
+  grassGround: ['grass-diff.jpg', 'grass-rough.jpg', null],
+  roofTiles: ['rooftiles-diff.jpg', 'rooftiles-rough.jpg', 'rooftiles-normal.jpg'],
+  bark: ['bark-diff.jpg', 'bark-rough.jpg', 'bark-normal.jpg'],
+  concrete: ['concrete-diff.jpg', 'concrete-rough.jpg', 'concrete-normal.jpg'],
+};
+// real Indian railway station photographs, hung as framed prints in-world
+const PHOTO_PRINTS = {
+  howrah: 'photo-howrah.jpg',
+  darjeeling: 'photo-darjeeling.jpg',
+  hyderabad: 'photo-hyderabad.jpg',
+  bandra: 'photo-bandra.jpg',
+};
+const PHOTO_BASE = 'assets/textures/';
+
+function loadPhotoImage(file) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null); // procedural fallback stays
+    img.src = PHOTO_BASE + file;
+  });
+}
+
+async function overlayPhotoTextures(THREE, textures) {
+  textures.plasterDamaged = textures.wallPlaster; // fallback until photo lands
+  textures.roughs = {};
+  textures.normals = {};
+  textures.photos = {};
+  textures.photoLoaded = [];
+  textures._swapListeners = [];
+  // Pre-create every photo texture NOW, seeded with the procedural canvas
+  // (or a neutral data canvas). Materials clone these during buildWorld;
+  // clones share the texture Source, so swapping .image in place when the
+  // photo arrives updates the whole scene live — boot never waits on disk,
+  // and a failed load simply leaves the procedural texture in place.
+  const neutral = (rgb) => {
+    const [c, ctx] = makeCanvas(4, 4);
+    ctx.fillStyle = rgb; ctx.fillRect(0, 0, 4, 4);
+    return c;
+  };
+  const seed = (image, srgb) => {
+    const tex = new THREE.Texture(image);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    if (srgb && THREE.SRGBColorSpace !== undefined) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    tex.needsUpdate = true;
+    return tex;
+  };
+  const swapIn = (target, file, key) => loadPhotoImage(file).then((img) => {
+    if (!img) return;
+    target.image = img;
+    target.needsUpdate = true;
+    if (key) textures.photoLoaded.push(key);
+    for (const fn of textures._swapListeners) fn(target);
+  });
+  const jobs = [];
+  for (const [key, [diff, rough, normal]] of Object.entries(PHOTO_SETS)) {
+    textures[key] = seed(textures[key].image, true);
+    jobs.push(swapIn(textures[key], diff, key));
+    if (rough) { textures.roughs[key] = seed(neutral('#b4b4b4'), false); jobs.push(swapIn(textures.roughs[key], rough)); }
+    if (normal) { textures.normals[key] = seed(neutral('#8080ff'), false); jobs.push(swapIn(textures.normals[key], normal)); }
+  }
+  for (const [key, file] of Object.entries(PHOTO_PRINTS)) {
+    textures.photos[key] = seed(textures.paper.image, true); // blank print until photo lands
+    jobs.push(swapIn(textures.photos[key], file));
+  }
+  // brief grace period so first frames are usually photographic already;
+  // anything slower still swaps in live via the listeners above.
+  await Promise.race([
+    Promise.all(jobs),
+    new Promise((r) => setTimeout(r, 4000)),
+  ]);
 }

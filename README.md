@@ -109,9 +109,24 @@ js/three.module.js  vendored Three.js r160 (MIT)
 
 ## Status
 
-**v1.2 — complete and playable start to finish**, all three endings included.
+**v2.0 — complete and playable start to finish**, all three endings included.
 Built in one night as a surprise. Bug reports and ending theories welcome
 in Issues — please mark spoilers.
+
+### What's new in v2.0
+
+- **Photoreal station** — real photo PBR textures (CC0 Poly Haven scans +
+  framed real Indian station photographs: Howrah, Darjeeling, Hyderabad
+  Deccan, Bandra via Wikimedia Commons), wet reflective platform, moonlight
+  shadows, Hindi-first signage, cables, debris and dust.
+- **The Signalman, terrifying** — near-silhouette elongated figure, void
+  face under the cap, statue-still while watched, repositions unseen,
+  proximity dread (heartbeat, vignette, FOV pulse, whispers).
+- **Tighter story** — hook and Anaya's stakes in the first line, intro cut
+  from ~64s to ~40s, escalating objectives, sharper log pages and endings,
+  narration re-recorded in sync (same Indian English voice).
+- Structure informed by research into P.T., Visage, MADiSON, Amnesia,
+  Granny, Slender and itch.io horror.
 
 ### What's new in v1.2
 

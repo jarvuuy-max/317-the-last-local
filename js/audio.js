@@ -53,6 +53,15 @@ export class GameAudio {
     this._footSide = 1;            // alternate L/R pan for footsteps
     this._lastWhisper = -Infinity;
     this._lastHover = -Infinity;
+
+    // Ghost presence (v2.0): proximity + looking-at-him drive breathing,
+    // a whisper bed, ambience ducking and the heartbeat. Fed per frame by
+    // main.js via setGhostPresence(signalman.getPresence()).
+    this._ghost = { dread: 0, proximity: 0, looking01: 0, hiding: false, active: false };
+    this._ghostAt = -Infinity;     // last setGhostPresence timestamp (ms)
+    this._ghostAppliedAt = 0;      // throttle for AudioParam updates
+    this._ghostWhisperAt = 0;      // next allowed distorted-whisper one-shot
+    this._duck = 1;                // current ambience duck factor
   }
 
   // ------------------------------------------------------------------ setup
@@ -333,6 +342,7 @@ export class GameAudio {
     g.gain.exponentialRampToValueAtTime(Math.max(0.0002, value), this._now() + ramp);
     g.connect(this.master);
     layer.gain = g;
+    layer.baseGain = value; // remembered so ghost ducking can scale/restore
     layer.nodes.push(g);
     return g;
   }
@@ -568,6 +578,21 @@ export class GameAudio {
       this._stopLayer('tension', 1.2);
     }
 
+    this._updateHeartbeatScheduler();
+  }
+
+  // Effective physiological danger: gameplay danger OR ghost dread
+  // (proximity x looking-at-him), whichever is worse. Staring at him
+  // from a hiding spot still makes your heart pound.
+  _effectiveDanger() {
+    const ghostStale = performance.now() - this._ghostAt > 3000;
+    const ghost = ghostStale ? 0 : this._ghost.dread * 0.92;
+    return clamp01(Math.max(this._danger, ghost));
+  }
+
+  _updateHeartbeatScheduler() {
+    if (!this.ctx) return;
+    const d = this._effectiveDanger();
     // Heartbeat scheduler (lookahead, so tempo changes feel organic).
     if (d > 0.03 && !this._beatTimer) {
       this._nextBeat = this._now() + 0.1;
@@ -581,13 +606,15 @@ export class GameAudio {
 
   _pumpHeartbeat() {
     if (!this.ctx) return;
-    const bpm = 55 + this._danger * 75; // 55 -> 130
+    const d = this._effectiveDanger();
+    if (d <= 0.03) { this._updateHeartbeatScheduler(); return; }
+    const bpm = 55 + d * 75; // 55 -> 130
     const interval = 60 / bpm;
     // If danger just dropped, don't leave a long silent gap.
     if (this._nextBeat > this._now() + interval) this._nextBeat = this._now() + interval;
     while (this._nextBeat < this._now() + 0.25) {
       const when = Math.max(0, this._nextBeat - this._now());
-      const vol = 0.1 + this._danger * 0.3;
+      const vol = 0.1 + d * 0.3;
       this._thump(when, vol);
       this._thump(when + Math.min(0.19, interval * 0.32), vol * 0.62); // lub-DUB
       this._nextBeat += interval;
@@ -753,6 +780,12 @@ export class GameAudio {
       dur: 0.14, gain: vol * 0.22, type: 'bandpass', f0: 1500, q: 0.8,
       pan, when: 0.03, attack: 0.02, verb: 0.25,
     });
+    // Coat hem dragging on stone behind the step — cloth, not a stride.
+    // He glides; the drag is the tell that something long is moving.
+    this._noise({
+      dur: rand(0.35, 0.55), gain: vol * 0.16, type: 'lowpass', f0: 520,
+      f1: 260, pan: pan * 0.7, when: 0.05, attack: 0.16, verb: 0.3,
+    });
 
     // Then the lamp chain, a fraction later. Tiny metallic partials.
     const jingleAt = rand(0.07, 0.16);
@@ -765,6 +798,217 @@ export class GameAudio {
         when: jingleAt + i * rand(0.02, 0.055), verb: 0.5, echo: 0.3,
       });
     }
+  }
+
+  // ------------------------------------------------- ghost presence (v2.0)
+  // Fed every frame from main.js: setGhostPresence(signalman.getPresence()).
+  // Dread (proximity x looking-at-him, computed in entity.js) drives:
+  //   - his breathing, close and wet, louder while you hide;
+  //   - a whisper bed under it that only exists at high dread;
+  //   - ambience ducking — the station goes quiet around him;
+  //   - the heartbeat (via _effectiveDanger);
+  //   - rare distorted-whisper one-shots when you stare at him up close.
+  // If updates stop (pause / game over / title) everything fades by
+  // itself within ~1.5 s; nothing can get stuck on.
+  setGhostPresence(p) {
+    if (!p) {
+      this._ghost = { dread: 0, proximity: 0, looking01: 0, hiding: false, active: false };
+    } else {
+      this._ghost = {
+        dread: clamp01(p.dread),
+        proximity: clamp01(p.proximity),
+        looking01: clamp01(p.looking01),
+        hiding: !!p.hiding,
+        active: !!p.active,
+      };
+    }
+    this._ghostAt = performance.now();
+    if (!this.ctx) return;
+    // Watchdog: if presence updates stop (pause/game over/title), fade
+    // breathing/whisper/ducking out instead of leaving them running.
+    if (!this._ghostWatchdog) {
+      this._ghostWatchdog = this._every(() => {
+        if (performance.now() - this._ghostAt > 3000
+          && (this._layers.has('ghostBreath') || this._layers.has('ghostWhisper')
+            || this._duck < 0.99)) {
+          this._applyGhostPresence();
+        }
+      }, 500);
+    }
+    const nowMs = performance.now();
+    if (nowMs - this._ghostAppliedAt < 90) return; // throttle param writes
+    this._ghostAppliedAt = nowMs;
+    this._applyGhostPresence();
+  }
+
+  _applyGhostPresence() {
+    if (!this.ctx) return;
+    const stale = performance.now() - this._ghostAt > 3000;
+    const dread = stale ? 0 : this._ghost.dread;
+    const t = this._now();
+
+    // --- breathing + whisper bed layers (created lazily, kept while hot)
+    if (dread > 0.04) {
+      if (!this._layers.has('ghostBreath')) this._makeGhostBreathLayer();
+      if (!this._layers.has('ghostWhisper')) this._makeGhostWhisperLayer();
+    }
+    const breath = this._layers.get('ghostBreath');
+    if (breath) {
+      const hideBoost = this._ghost.hiding ? 1.6 : 1;
+      const target = Math.pow(dread, 1.7) * 0.06 * hideBoost;
+      breath.gain.gain.setTargetAtTime(Math.max(0.0001, target), t, 0.25);
+      if (breath.filter) {
+        breath.filter.frequency.setTargetAtTime(520 + dread * 560, t, 0.4);
+      }
+      if (dread <= 0.02) this._stopLayer('ghostBreath', 0.8);
+    }
+    const whisperBed = this._layers.get('ghostWhisper');
+    if (whisperBed) {
+      const target = Math.pow(dread, 3) * 0.022;
+      whisperBed.gain.gain.setTargetAtTime(Math.max(0.0001, target), t, 0.35);
+      if (dread <= 0.02) this._stopLayer('ghostWhisper', 0.8);
+    }
+
+    // --- ambience ducking: wind/rain/drone/power sink as dread rises.
+    // The tension strings and heartbeat are NOT ducked — they are him.
+    const duck = 1 - dread * 0.58;
+    this._duck = duck;
+    // Applied unconditionally (throttled above): a layer recreated while
+    // ducked (e.g. power toggled) must inherit the duck, not full gain.
+    for (const name of ['wind', 'rain', 'drone', 'power']) {
+      const layer = this._layers.get(name);
+      if (layer && layer.gain && layer.baseGain != null) {
+        layer.gain.gain.setTargetAtTime(
+          Math.max(0.0001, layer.baseGain * duck), t, 0.3);
+      }
+    }
+
+    this._updateHeartbeatScheduler();
+
+    // --- rare distorted whisper when staring at him up close.
+    const nowMs = performance.now();
+    if (!stale && dread > 0.5 && this._ghost.looking01 > 0.55
+      && nowMs > this._ghostWhisperAt) {
+      this._ghostWhisperAt = nowMs + rand(9000, 17000);
+      this._distortedWhisper(dread);
+    }
+  }
+
+  _makeGhostBreathLayer() {
+    const ctx = this.ctx;
+    const layer = this._newLayer('ghostBreath');
+    const out = this._layerGain(layer, 0.0001, 0.6);
+    // Slow pan drift: he is never quite where the breathing says he is.
+    const pan = this._panner(0);
+    out.disconnect();
+    out.connect(pan).connect(this.master);
+    layer.nodes.push(pan);
+    if (pan.pan) this._lfo(layer, 0.045, 0.4, pan.pan, 0);
+    // Breath body: pink noise through a wandering band-pass, amplitude
+    // LFO at ~10 breaths/min — too slow, and it never quite stops.
+    const src = this._loopNoise(layer, this._pinkBuf, 0.8);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass'; bp.frequency.value = 700; bp.Q.value = 0.85;
+    this._lfo(layer, 0.07, 180, bp.frequency, 700);
+    const breathGain = ctx.createGain(); breathGain.gain.value = 0.62;
+    this._lfo(layer, 0.165, 0.38, breathGain.gain, 0.62);
+    src.connect(bp).connect(breathGain).connect(out);
+    layer.nodes.push(bp, breathGain);
+    layer.filter = bp;
+    // Wet detail on top: a thin high hiss riding the same breath cycle.
+    const src2 = this._loopNoise(layer, this._noiseBuf, 0.9);
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass'; hp.frequency.value = 3400;
+    const hissGain = ctx.createGain(); hissGain.gain.value = 0.1;
+    this._lfo(layer, 0.165, 0.08, hissGain.gain, 0.1);
+    src2.connect(hp).connect(hissGain).connect(out);
+    layer.nodes.push(hp, hissGain);
+  }
+
+  _makeGhostWhisperLayer() {
+    const ctx = this.ctx;
+    const layer = this._newLayer('ghostWhisper');
+    const out = this._layerGain(layer, 0.0001, 0.8);
+    const src = this._loopNoise(layer, this._noiseBuf, 0.85);
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass'; hp.frequency.value = 480;
+    src.connect(hp);
+    layer.nodes.push(hp);
+    // Two narrow formants gliding against each other, gain LFOs out of
+    // sync — syllables that almost form, under the breathing.
+    for (const [freq, g, lfoRate, depth] of [[880, 0.8, 0.31, 260], [1420, 0.5, 0.23, 420]]) {
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass'; bp.frequency.value = freq; bp.Q.value = 8;
+      this._lfo(layer, lfoRate, depth, bp.frequency, freq);
+      const fg = ctx.createGain(); fg.gain.value = g;
+      this._lfo(layer, lfoRate * 1.7, g * 0.55, fg.gain, g);
+      hp.connect(bp).connect(fg).connect(out);
+      layer.nodes.push(bp, fg);
+    }
+  }
+
+  // One distorted whisper, too close: reversed-feel envelope (slow swell,
+  // sudden cut), formants falling, a sub tone underneath. Captioned for
+  // subtitle users; cooldown keeps it rare.
+  _distortedWhisper(dread) {
+    if (!this.ctx) return;
+    this._caption('[breathing — too close]');
+    const ctx = this.ctx;
+    const t = this._now();
+    const dur = rand(1.4, 2.0);
+    const src = ctx.createBufferSource();
+    src.buffer = this._noiseBuf;
+    src.loop = true;
+    src.playbackRate.value = rand(0.72, 0.85); // slowed = wrong
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass'; hp.frequency.value = 420;
+    const voice = ctx.createGain();
+    voice.gain.setValueAtTime(0.0001, t);
+    voice.gain.exponentialRampToValueAtTime(0.02 + dread * 0.055, t + dur * 0.72);
+    voice.gain.exponentialRampToValueAtTime(0.0001, t + dur); // cut, not fade
+    const pan = this._panner(rand(-0.5, 0.5));
+    if (pan.pan) pan.pan.linearRampToValueAtTime(rand(-0.6, 0.6), t + dur);
+    const verbSend = ctx.createGain(); verbSend.gain.value = 0.45;
+    voice.connect(pan).connect(this.master);
+    voice.connect(verbSend).connect(this.verbIn);
+    const nodes = [src, hp, voice, pan, verbSend];
+    src.connect(hp);
+    for (const [f0, f1, g] of [[760, 340, 1], [1350, 720, 0.55], [2200, 1150, 0.3]]) {
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass'; bp.Q.value = 6;
+      bp.frequency.setValueAtTime(f0, t);
+      bp.frequency.exponentialRampToValueAtTime(f1, t + dur);
+      const fg = ctx.createGain(); fg.gain.value = g;
+      hp.connect(bp).connect(fg).connect(voice);
+      nodes.push(bp, fg);
+    }
+    this._track(src, nodes);
+    src.start(t, rand(0, 2));
+    src.stop(t + dur + 0.05);
+    this._tone({ f0: 54, f1: 41, dur, gain: 0.03 + dread * 0.04, attack: dur * 0.5 });
+  }
+
+  // He was there. Now the chain rattles somewhere else. Played by main.js
+  // when he repositions while unobserved — a direction hint, never a jump.
+  ghostVanish(pan = 0) {
+    if (!this.ctx) return;
+    this._caption('[a lamp chain rattles in the dark]');
+    const p = Math.max(-0.85, Math.min(0.85, pan || 0));
+    // Breath out, where he was.
+    this._noise({
+      dur: 0.7, gain: 0.035, type: 'bandpass', f0: 1300, f1: 480, q: 1.1,
+      attack: 0.1, pan: p, verb: 0.5,
+    });
+    // Chain settling at the new spot: tiny partials, opposite ear.
+    for (let i = 0; i < 6; i++) {
+      this._tone({
+        f0: rand(2600, 5200), dur: rand(0.05, 0.15),
+        gain: rand(0.006, 0.018), attack: 0.001,
+        pan: -p * 0.8 + rand(-0.1, 0.1),
+        when: 0.12 + i * rand(0.03, 0.07), verb: 0.6, echo: 0.35,
+      });
+    }
+    this._tone({ f0: 62, f1: 36, dur: 0.4, gain: 0.07, attack: 0.01, pan: -p * 0.5 });
   }
 
   // ------------------------------------------------------- voice-ish horror
@@ -954,6 +1198,23 @@ export class GameAudio {
       this._tone({ // a second, wrong note blooming in the tail
         type: 'sawtooth', f0: 110.5, f1: 104, dur: 1.6, gain: 0.05,
         attack: 0.5, when: 0.35, filterType: 'lowpass', filterFreq: 700, verb: 0.9,
+      });
+      // Caught: a distorted inhale-scream right in the ear — breath noise
+      // through falling formants over a detuned saw glissando. It should
+      // feel like the face in front of you is making the sound.
+      this._noise({
+        dur: 0.85, gain: 0.16, type: 'bandpass', f0: 2400, f1: 620, q: 1.6,
+        attack: 0.02, verb: 0.55,
+      });
+      this._tone({
+        type: 'sawtooth', f0: 620, f1: 148, dur: 0.8, gain: 0.055,
+        attack: 0.015, filterType: 'bandpass', filterFreq: 1500,
+        filterFreqEnd: 480, q: 2.2, verb: 0.6,
+      });
+      this._tone({
+        type: 'sawtooth', f0: 655, f1: 141, dur: 0.8, gain: 0.04,
+        attack: 0.015, detune: 18, filterType: 'bandpass', filterFreq: 1750,
+        filterFreqEnd: 520, q: 2.2, verb: 0.6,
       });
     }
   }
@@ -1433,6 +1694,10 @@ export class GameAudio {
     this._powerOn = false;
     this._danger = 0;
     this._sanity = 0;
+    this._ghost = { dread: 0, proximity: 0, looking01: 0, hiding: false, active: false };
+    this._ghostAt = -Infinity;
+    this._ghostWatchdog = null;
+    this._duck = 1;
   }
 }
 

@@ -601,7 +601,7 @@ export class UI {
 
   _preloadNarration() {
     try {
-      for (let i = 1; i <= 6; i++) {
+      for (let i = 1; i <= 4; i++) { // v2.0: intro is 4 cards
         const src = `assets/narration/intro-${i}.mp3`;
         if (!this._narrPreload[src]) {
           const a = new Audio(src);
@@ -1013,19 +1013,19 @@ export class UI {
       if (index === 1) {
         this._cue('narrationBedStart');
         this._cue('distantBell');
-        speechDelay = 950;
+        speechDelay = 600; // v2.0: hook lands fast, no dead air
       } else if (isFinal) {
         this._cue('heartbeatSwell');
-        speechDelay = 550;
+        speechDelay = 400;
       } else if (opts.cue) {
         this._cue(opts.cue);
-        speechDelay = 700;
+        speechDelay = 450;
       } else if (index % 2 === 0) {
         this._cue('whisperBreath');
-        speechDelay = 750;
+        speechDelay = 450;
       } else {
         this._cue('distantBell');
-        speechDelay = 800;
+        speechDelay = 450;
       }
 
       startTimer = setTimeout(() => {
@@ -1088,7 +1088,7 @@ export class UI {
       ? [...this.el.endingBody.querySelectorAll('.ending-para')]
       : [];
     // Let the title land before the voice starts.
-    await this._timedWait(1400, token, null);
+    await this._timedWait(900, token, null); // v2.0: title lands, voice follows
     if (token !== this._narrToken) return;
     for (let i = 0; i < paras.length; i++) {
       if (token !== this._narrToken) return;
@@ -1097,7 +1097,7 @@ export class UI {
         `assets/narration/ending-${kind}-${i + 1}.mp3`,
         { token, fallbackText: i === 0 && title ? `${title}. ${paras[i]}` : paras[i] });
       if (how === 'cancelled' || token !== this._narrToken) return;
-      await this._timedWait(650, token, null); // breath between paragraphs
+      await this._timedWait(450, token, null); // breath between paragraphs
     }
     paraNodes.forEach((p) => p.classList.remove('speaking'));
     if (token === this._narrToken) {
