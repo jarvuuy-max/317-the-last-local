@@ -618,12 +618,14 @@ export class UI {
         const name = (v.name || '').toLowerCase();
         if (!lang.startsWith('en')) continue;
         let score = 0;
-        if (lang === 'en-in') score += 40;
-        else if (lang === 'en-gb') score += 32;
-        else if (lang === 'en-us') score += 18;
+        if (lang === 'en-in') score += 100; // Indian English wins decisively (v1.1.1)
+        else if (lang === 'en-gb') score += 20;
+        else if (lang === 'en-us') score += 10;
         else score += 10;
-        if (MALE.some((m) => name.includes(m))) score += 30;
-        if (FEMALE.some((f) => name.includes(f))) score -= 45;
+        const INDIAN = ['heera','ravi','priya','neerja','prabhat','indian','hemant','kalpana','veena','arjun'];
+        if (INDIAN.some((m) => name.includes(m))) score += 60;
+        if (MALE.some((m) => name.includes(m))) score += 25;
+        if (FEMALE.some((f) => name.includes(f))) score -= 25;
         if (name.includes('google uk english male')) score += 18;
         if (v.localService) score += 4; // local voices don't hit the 15s cutoff
         if (v.default) score += 2;
@@ -696,18 +698,18 @@ export class UI {
    * boundary events when available, else by elapsed/estimated time.
    * Resolves early only via cancelNarration() token invalidation.
    */
-  _speakChunk(text, { rate = 0.72, pitch = 0.4, token, onProgress } = {}) {
+  _speakChunk(text, { rate = 0.95, pitch = 0.75, token, onProgress } = {}) {
     const estSec = Math.max(1.2, this._estimateSpeechSec(text, rate));
     const words = (text.match(/\S+/g) || []).length;
     if (!this._narrationOn()) {
       // Text-only pacing: readable, not the full spoken duration.
-      const waitMs = clamp(words * 420 + 1100, 3200, 9000);
+      const waitMs = clamp(words * 330 + 900, 2600, 7000);
       return this._timedWait(waitMs, token, onProgress);
     }
     return new Promise((resolve) => {
       const synth = window.speechSynthesis;
       const startedAt = performance.now();
-      // Per-chunk floor only: real speech (~570ms/word at rate 0.72)
+      // Per-chunk floor only: real speech (~430ms/word at rate 0.95)
       // always exceeds it; it exists for instant-end headless voices.
       const minMs = clamp(words * 180, 700, 4000);
       const maxMs = clamp((estSec * 1.45 + 2) * 1000, 5000, 30000);
@@ -756,8 +758,8 @@ export class UI {
       try {
         const u = new SpeechSynthesisUtterance(text);
         const voice = this._voice || this._pickVoice();
-        if (voice) { u.voice = voice; u.lang = voice.lang; }
-        else u.lang = 'en-IN';
+        if (voice) u.voice = voice;
+        u.lang = 'en-IN'; // always Indian English, even on fallback voice
         u.rate = rate;
         u.pitch = pitch;
         u.volume = clamp01(this.settings.volume);
@@ -802,11 +804,11 @@ export class UI {
 
   /** Speak a full card/paragraph sentence-by-sentence (avoids Chrome's
    *  long-utterance cutoff). onProgress gets overall fraction. */
-  async _speakText(text, { rate = 0.72, pitch = 0.4, token, onProgress } = {}) {
+  async _speakText(text, { rate = 0.95, pitch = 0.75, token, onProgress } = {}) {
     const spoken = this._spokenText(text);
     if (!this._narrationOn()) {
       const words = (spoken.match(/\S+/g) || []).length;
-      return this._timedWait(clamp(words * 330 + 1000, 3400, 8500), token, onProgress);
+      return this._timedWait(clamp(words * 270 + 800, 2600, 6800), token, onProgress);
     }
     const chunks = spoken.match(/[^.!?]+[.!?]+["']?\s*|[^.!?]+$/g)
       ?.map((c) => c.trim()).filter(Boolean) || [spoken];
@@ -948,7 +950,7 @@ export class UI {
       startTimer = setTimeout(() => {
         if (settled || this.introSkipped) return;
         this._speakText(text, {
-          rate: 0.72, pitch: 0.4, token,
+          rate: 0.95, pitch: 0.75, token,
           onProgress: reveal,
         }).then(() => { if (!settled) finish(); });
       }, speechDelay);
@@ -1009,13 +1011,13 @@ export class UI {
     await this._timedWait(1400, token, null);
     if (token !== this._narrToken) return;
     if (title) {
-      const how = await this._speakText(title, { rate: 0.68, pitch: 0.38, token });
+      const how = await this._speakText(title, { rate: 0.92, pitch: 0.72, token });
       if (how === 'cancelled' || token !== this._narrToken) return;
     }
     for (let i = 0; i < paras.length; i++) {
       if (token !== this._narrToken) return;
       paraNodes.forEach((p, j) => p.classList.toggle('speaking', j === i));
-      const how = await this._speakText(paras[i], { rate: 0.76, pitch: 0.42, token });
+      const how = await this._speakText(paras[i], { rate: 0.95, pitch: 0.75, token });
       if (how === 'cancelled' || token !== this._narrToken) return;
       await this._timedWait(650, token, null); // breath between paragraphs
     }

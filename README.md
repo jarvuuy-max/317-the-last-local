@@ -112,6 +112,10 @@ js/three.module.js  vendored Three.js r160 (MIT)
 Built in one night as a surprise. Bug reports and ending theories welcome
 in Issues — please mark spoilers.
 
+### What's new in v1.1.1
+
+- Narration now speaks in **Indian English** (en-IN voice preferred) at a **normal storytelling pace** — creepiness comes from the drone/rain/bell layering, not slow speech.
+
 ### What's new in v1.1
 - **Creepy intro narration** — a deep, slow voice reads the opening (and the
   endings) over drone, rain, a distant bell and a heartbeat. Toggle in
