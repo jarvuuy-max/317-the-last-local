@@ -309,13 +309,17 @@ function paintConcrete(ctx, w, h, rng) {
   grain(ctx, w, h, rng, 5200, 0.16, true);
 }
 
-function paintPlatformStone(ctx, w, h, rng) {
-  ctx.fillStyle = '#55534c'; ctx.fillRect(0, 0, w, h);
+// Wet platform stone: dark rain-soaked slabs. When rctx is given it also
+// paints the matching roughness map (dark = smooth/wet sheen, light = rough)
+// so lamp light pools and puddles shine instead of reading flat.
+function paintPlatformStone(ctx, w, h, rng, rctx) {
+  ctx.fillStyle = '#3a3934'; ctx.fillRect(0, 0, w, h);
+  if (rctx) { rctx.fillStyle = '#8c8c8c'; rctx.fillRect(0, 0, w, h); }
   const cols = 2, rows = 2, sw = w / cols, sh = h / rows, joint = 9;
   for (let rI = 0; rI < rows; rI++) {
     for (let cI = 0; cI < cols; cI++) {
       const x = cI * sw, y = rI * sh;
-      const tone = pick(rng, ['#6e6a5e', '#656157', '#726c5c', '#5f5c52']);
+      const tone = pick(rng, ['#4c4a42', '#45433c', '#514e44', '#403e37']);
       ctx.fillStyle = tone;
       ctx.fillRect(x + joint / 2, y + joint / 2, sw - joint, sh - joint);
       // worn centre lighter, edges darker (bevel feel)
@@ -343,21 +347,35 @@ function paintPlatformStone(ctx, w, h, rng) {
     ctx.fillRect(onV ? w / 2 + rr(rng, -5, 5) : rng() * w,
       onV ? rng() * h : h / 2 + rr(rng, -5, 5), rr(rng, 1, 4), rr(rng, 1, 3));
   }
-  // puddle-dark patches with a faint sky sheen rim
-  for (let i = 0; i < 4; i++) {
-    const x = rng() * w, y = rng() * h, r = rr(rng, 46, 105);
+  // broad rain-wet darkening: most of the slab is soaked, edges stay rough
+  blotches(ctx, w, h, rng, 30, ['rgba(12,14,15,A)', 'rgba(24,26,24,A)'], 60, 220, 0.5);
+  if (rctx) blotches(rctx, w, h, rng, 30, ['rgba(38,38,38,A)', 'rgba(70,70,70,A)'], 60, 220, 0.55);
+  // puddle-dark patches with a faint sky sheen rim; mirror-smooth in roughness
+  for (let i = 0; i < 5; i++) {
+    const x = rng() * w, y = rng() * h, r = rr(rng, 46, 115), rot = rng() * 0.6;
     const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-    g.addColorStop(0, 'rgba(16,20,24,0.72)');
-    g.addColorStop(0.85, 'rgba(22,28,32,0.5)');
-    g.addColorStop(1, 'rgba(22,28,32,0)');
+    g.addColorStop(0, 'rgba(13,18,23,0.85)');
+    g.addColorStop(0.85, 'rgba(19,25,30,0.6)');
+    g.addColorStop(1, 'rgba(19,25,30,0)');
     ctx.fillStyle = g;
-    ctx.beginPath(); ctx.ellipse(x, y, r, r * 0.62, rng() * 0.6, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = 'rgba(170,190,205,0.20)'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.ellipse(x, y - 2, r * 0.86, r * 0.52, 0, Math.PI * 1.05, Math.PI * 1.75); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(x, y, r, r * 0.62, rot, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(170,190,205,0.22)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(x, y - 2, r * 0.86, r * 0.52, rot, Math.PI * 1.05, Math.PI * 1.75); ctx.stroke();
+    if (rctx) {
+      const rg = rctx.createRadialGradient(x, y, 0, x, y, r);
+      rg.addColorStop(0, 'rgba(8,8,8,0.96)');
+      rg.addColorStop(0.85, 'rgba(20,20,20,0.8)');
+      rg.addColorStop(1, 'rgba(20,20,20,0)');
+      rctx.fillStyle = rg;
+      rctx.beginPath(); rctx.ellipse(x, y, r, r * 0.62, rot, 0, Math.PI * 2); rctx.fill();
+    }
   }
-  blotches(ctx, w, h, rng, 26, ['rgba(30,28,22,A)', 'rgba(120,112,92,A)'], 30, 130, 0.36);
+  // algae film in the low corners + grit washed into the joints
+  blotches(ctx, w, h, rng, 16, ['rgba(34,54,32,A)', 'rgba(20,20,16,A)'], 26, 110, 0.4);
+  blotches(ctx, w, h, rng, 22, ['rgba(88,82,66,A)'], 20, 90, 0.3);
   for (let i = 0; i < 4; i++) crack(ctx, rng() * w, rng() * h, rr(rng, 70, 200), rng);
   grain(ctx, w, h, rng, 5200, 0.15, true);
+  if (rctx) grain(rctx, w, h, rng, 2600, 0.2, true);
 }
 
 function paintWallPlaster(ctx, w, h, rng) {
@@ -701,9 +719,10 @@ function paintTiles(ctx, w, h, rng) {
   grain(ctx, w, h, rng, 4200, 0.13, true);
 }
 
-function paintBallast(ctx, w, h, rng) {
-  ctx.fillStyle = '#1c1a17'; ctx.fillRect(0, 0, w, h);
-  const tones = ['#4a4741', '#5a564e', '#3a3833', '#665f52', '#2e2c28', '#575046'];
+function paintBallast(ctx, w, h, rng, rctx) {
+  ctx.fillStyle = '#16140f'; ctx.fillRect(0, 0, w, h);
+  if (rctx) { rctx.fillStyle = '#3c3c3c'; rctx.fillRect(0, 0, w, h); } // wet gaps shine
+  const tones = ['#403d37', '#4c4840', '#322f2a', '#575046', '#28261f', '#4a443a', '#3a4038'];
   // layered angular stones, small first then large on top
   for (let layer = 0; layer < 3; layer++) {
     const count = [520, 340, 190][layer];
@@ -733,11 +752,38 @@ function paintBallast(ctx, w, h, rng) {
   }
   // coal dust, oil, scattered litter-dark patches, damp sheen low
   blotches(ctx, w, h, rng, 30, ['rgba(6,6,5,A)', 'rgba(70,58,40,A)'], 34, 150, 0.5);
+  // standing water between the stones: dark blue-black, mirror-smooth
+  for (let i = 0; i < 7; i++) {
+    const x = rng() * w, y = rng() * h, r = rr(rng, 36, 100);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, 'rgba(12,17,22,0.8)'); g.addColorStop(1, 'rgba(12,17,22,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.ellipse(x, y, r, r * 0.55, rng() * 0.8, 0, Math.PI * 2); ctx.fill();
+    if (rctx) {
+      const rg = rctx.createRadialGradient(x, y, 0, x, y, r);
+      rg.addColorStop(0, 'rgba(6,6,6,0.95)'); rg.addColorStop(1, 'rgba(6,6,6,0)');
+      rctx.fillStyle = rg;
+      rctx.beginPath(); rctx.ellipse(x, y, r, r * 0.55, 0, 0, Math.PI * 2); rctx.fill();
+    }
+  }
+  // weed tufts forcing through the ballast
+  for (let i = 0; i < 260; i++) {
+    const x = rng() * w, y = rng() * h;
+    ctx.strokeStyle = `rgba(${pick(rng, ['52,84,40', '38,66,34', '86,104,52'])},${rr(rng, 0.35, 0.8)})`;
+    ctx.lineWidth = rr(rng, 1, 2);
+    ctx.beginPath(); ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + rr(rng, -6, 6), y - rr(rng, 6, 14), x + rr(rng, -11, 11), y - rr(rng, 10, 22));
+    ctx.stroke();
+  }
   for (let i = 0; i < 90; i++) { // glints of wet stone
     ctx.fillStyle = `rgba(190,205,215,${rr(rng, 0.1, 0.4)})`;
     ctx.fillRect(rng() * w, rng() * h, rr(rng, 1, 3.4), 1.4);
   }
   grain(ctx, w, h, rng, 5200, 0.17, true);
+  if (rctx) { // stone tops stay rough, only the wet film between them shines
+    blotches(rctx, w, h, rng, 40, ['rgba(200,200,200,A)'], 18, 70, 0.5);
+    grain(rctx, w, h, rng, 2400, 0.22, true);
+  }
 }
 
 function paintRoofTiles(ctx, w, h, rng) {
@@ -1426,6 +1472,277 @@ function paintDoorWood(ctx, w, h, rng) {
   vignette(ctx, w, h, 0.32);
 }
 
+// ---------- environment painters (v1.1: land around the station) ----------
+
+// shared: mirror-smooth puddle blobs on colour + roughness canvases
+function puddleBlobs(ctx, rctx, w, h, rng, n, rMin, rMax) {
+  for (let i = 0; i < n; i++) {
+    const x = rng() * w, y = rng() * h, r = rr(rng, rMin, rMax), rot = rng() * Math.PI;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, 'rgba(14,20,26,0.88)');
+    g.addColorStop(0.8, 'rgba(18,25,31,0.62)');
+    g.addColorStop(1, 'rgba(18,25,31,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.ellipse(x, y, r, r * rr(rng, 0.45, 0.7), rot, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(176,196,210,0.20)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(x, y - 2, r * 0.84, r * 0.46, rot, Math.PI * 1.05, Math.PI * 1.8); ctx.stroke();
+    if (rctx) {
+      const rg = rctx.createRadialGradient(x, y, 0, x, y, r);
+      rg.addColorStop(0, 'rgba(6,6,6,0.97)');
+      rg.addColorStop(0.85, 'rgba(16,16,16,0.85)');
+      rg.addColorStop(1, 'rgba(16,16,16,0)');
+      rctx.fillStyle = rg;
+      rctx.beginPath(); rctx.ellipse(x, y, r, r * 0.55, rot, 0, Math.PI * 2); rctx.fill();
+    }
+  }
+}
+
+function paintWetEarth(ctx, w, h, rng, rctx) {
+  ctx.fillStyle = '#2b2619'; ctx.fillRect(0, 0, w, h);
+  if (rctx) { rctx.fillStyle = '#9a9a9a'; rctx.fillRect(0, 0, w, h); }
+  blotches(ctx, w, h, rng, 52, ['rgba(24,20,12,A)', 'rgba(66,54,34,A)', 'rgba(40,48,28,A)', 'rgba(84,70,44,A)'], 36, 200, 0.5);
+  // churned mud: darker, glossier smears with drag streaks
+  blotches(ctx, w, h, rng, 26, ['rgba(16,13,8,A)', 'rgba(30,24,14,A)'], 30, 130, 0.55);
+  if (rctx) blotches(rctx, w, h, rng, 26, ['rgba(52,52,52,A)', 'rgba(80,80,80,A)'], 30, 130, 0.6);
+  for (let i = 0; i < 90; i++) { // boot / wheel drag marks in the mud
+    const x = rng() * w, y = rng() * h, a = rng() * Math.PI;
+    ctx.strokeStyle = `rgba(14,11,7,${rr(rng, 0.25, 0.55)})`;
+    ctx.lineWidth = rr(rng, 2, 5); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(a) * rr(rng, 24, 90), y + Math.sin(a) * rr(rng, 10, 40)); ctx.stroke();
+  }
+  // embedded stones + broken brick bits
+  for (let i = 0; i < 420; i++) {
+    ctx.fillStyle = pick(rng, ['rgba(120,114,100,0.7)', 'rgba(70,66,58,0.8)', 'rgba(122,66,44,0.65)', 'rgba(46,44,38,0.8)']);
+    ctx.beginPath();
+    ctx.ellipse(rng() * w, rng() * h, rr(rng, 1.6, 6), rr(rng, 1.2, 4), rng() * 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // sparse wet grass + leaf litter
+  for (let i = 0; i < 700; i++) {
+    const x = rng() * w, y = rng() * h;
+    ctx.strokeStyle = `rgba(${pick(rng, ['52,84,40', '38,66,34', '96,110,56'])},${rr(rng, 0.3, 0.75)})`;
+    ctx.lineWidth = rr(rng, 1, 2.2);
+    ctx.beginPath(); ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + rr(rng, -5, 5), y - rr(rng, 5, 12), x + rr(rng, -10, 10), y - rr(rng, 8, 20));
+    ctx.stroke();
+  }
+  for (let i = 0; i < 200; i++) {
+    ctx.fillStyle = `rgba(${pick(rng, ['96,70,34', '74,54,26', '52,64,30'])},${rr(rng, 0.35, 0.8)})`;
+    ctx.beginPath();
+    ctx.ellipse(rng() * w, rng() * h, rr(rng, 2.4, 6), rr(rng, 1.4, 3.4), rng() * 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  puddleBlobs(ctx, rctx, w, h, rng, 6, 40, 110);
+  grain(ctx, w, h, rng, 5200, 0.16, true);
+  if (rctx) grain(rctx, w, h, rng, 2400, 0.2, true);
+}
+
+function paintGrassGround(ctx, w, h, rng, rctx) {
+  ctx.fillStyle = '#1d2a17'; ctx.fillRect(0, 0, w, h);
+  if (rctx) { rctx.fillStyle = '#c2c2c2'; rctx.fillRect(0, 0, w, h); }
+  blotches(ctx, w, h, rng, 48, ['rgba(16,26,12,A)', 'rgba(44,66,30,A)', 'rgba(58,72,34,A)', 'rgba(30,40,20,A)'], 40, 210, 0.55);
+  // mud worn through the grass (paths, drip lines) — glossier than grass
+  blotches(ctx, w, h, rng, 20, ['rgba(38,30,18,A)', 'rgba(24,19,11,A)'], 26, 120, 0.6);
+  if (rctx) blotches(rctx, w, h, rng, 20, ['rgba(70,70,70,A)'], 26, 120, 0.65);
+  // thousands of blade strokes, wet dark at base, pale tips catching light
+  for (let i = 0; i < 5200; i++) {
+    const x = rng() * w, y = rng() * h, len = rr(rng, 7, 22), lean = rr(rng, -8, 8);
+    ctx.strokeStyle = `rgba(${pick(rng, ['34,58,28', '46,76,36', '62,92,44', '84,106,52', '26,44,24'])},${rr(rng, 0.4, 0.9)})`;
+    ctx.lineWidth = rr(rng, 1, 2.4); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + lean * 0.4, y - len * 0.6, x + lean, y - len);
+    ctx.stroke();
+  }
+  // clover / weed rosettes + dry straw flecks
+  for (let i = 0; i < 160; i++) {
+    const x = rng() * w, y = rng() * h;
+    for (let j = 0; j < 5; j++) {
+      ctx.fillStyle = `rgba(66,98,48,${rr(rng, 0.4, 0.8)})`;
+      ctx.beginPath();
+      ctx.ellipse(x + rr(rng, -7, 7), y + rr(rng, -5, 5), rr(rng, 2.4, 5), rr(rng, 1.6, 3.2), rng() * 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  for (let i = 0; i < 240; i++) {
+    ctx.strokeStyle = `rgba(150,132,80,${rr(rng, 0.2, 0.5)})`;
+    ctx.lineWidth = 1.2;
+    const x = rng() * w, y = rng() * h;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + rr(rng, -14, 14), y + rr(rng, -4, 4)); ctx.stroke();
+  }
+  puddleBlobs(ctx, rctx, w, h, rng, 4, 34, 90);
+  grain(ctx, w, h, rng, 4200, 0.14, true);
+  if (rctx) grain(rctx, w, h, rng, 2000, 0.18, true);
+}
+
+function paintBark(ctx, w, h, rng) {
+  ctx.fillStyle = '#33291d'; ctx.fillRect(0, 0, w, h);
+  // long vertical fissures: dark cracks with lit ridges beside them
+  for (let i = 0; i < 130; i++) {
+    let x = rng() * w;
+    const wd = rr(rng, 2, 7);
+    ctx.strokeStyle = `rgba(12,9,6,${rr(rng, 0.55, 0.95)})`;
+    ctx.lineWidth = wd; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x, -10);
+    for (let y = 0; y <= h + 10; y += 42) { x += rr(rng, -7, 7); ctx.lineTo(x, y); }
+    ctx.stroke();
+    ctx.strokeStyle = `rgba(150,128,96,${rr(rng, 0.14, 0.34)})`;
+    ctx.lineWidth = wd * 0.5;
+    ctx.beginPath(); ctx.moveTo(x + wd, -10);
+    for (let y = 0; y <= h + 10; y += 42) ctx.lineTo(x + wd + rr(rng, -6, 6), y);
+    ctx.stroke();
+  }
+  blotches(ctx, w, h, rng, 30, ['rgba(20,16,10,A)', 'rgba(88,72,50,A)', 'rgba(52,44,32,A)'], 30, 150, 0.45);
+  // monsoon moss + algae, heavier low on the trunk
+  for (let i = 0; i < 420; i++) {
+    const y = h - Math.pow(rng(), 1.6) * h;
+    ctx.fillStyle = `rgba(${pick(rng, ['44,72,36', '58,88,44', '30,54,30'])},${rr(rng, 0.2, 0.65)})`;
+    ctx.beginPath(); ctx.arc(rng() * w, y, rr(rng, 1.6, 6), 0, Math.PI * 2); ctx.fill();
+  }
+  // rain-dark wet streaks
+  streaks(ctx, w, rng, 30, 0, h * 0.3, h, 'rgba(10,10,8,A)', 0.42, 8);
+  grain(ctx, w, h, rng, 4400, 0.16, true);
+}
+
+// alpha-cutout grass tuft: blades fanning from a base point (crossed planes)
+function paintGrassTuft(ctx, w, h, rng) {
+  ctx.clearRect(0, 0, w, h);
+  const bx = w / 2, by = h + 6;
+  for (let i = 0; i < 130; i++) {
+    const spread = (rng() - 0.5) * w * 0.92;
+    const len = h * rr(rng, 0.42, 0.98) * (1 - Math.abs(spread) / w * 0.55);
+    const tipX = bx + spread, tipY = by - len;
+    const grad = ctx.createLinearGradient(bx, by, tipX, tipY);
+    grad.addColorStop(0, pick(rng, ['#16240f', '#1c2f14', '#14200e']));
+    grad.addColorStop(0.7, pick(rng, ['#2c4c22', '#35592a', '#27431f']));
+    grad.addColorStop(1, pick(rng, ['#5d7f3e', '#6d8c46', '#4c6c34']));
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = rr(rng, 2.4, 5.2); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(bx + rr(rng, -14, 14), by);
+    ctx.quadraticCurveTo(bx + spread * 0.35, by - len * 0.62, tipX, tipY);
+    ctx.stroke();
+  }
+  // seed heads on a few tall stems
+  for (let i = 0; i < 14; i++) {
+    const x = bx + (rng() - 0.5) * w * 0.6, y = h * rr(rng, 0.06, 0.3);
+    ctx.strokeStyle = 'rgba(120,116,72,0.85)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(bx, by); ctx.quadraticCurveTo(x, (by + y) / 2, x, y + 16); ctx.stroke();
+    ctx.fillStyle = 'rgba(150,140,88,0.9)';
+    ctx.beginPath(); ctx.ellipse(x, y, 4.5, 13, rr(rng, -0.3, 0.3), 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+// alpha-cutout leaf cluster for creepers / vines / bush dressing
+function paintLeafCluster(ctx, w, h, rng) {
+  ctx.clearRect(0, 0, w, h);
+  // wandering vine stems first, leaves over them
+  for (let i = 0; i < 9; i++) {
+    let x = rng() * w, y = -8;
+    ctx.strokeStyle = `rgba(34,42,24,${rr(rng, 0.6, 0.95)})`;
+    ctx.lineWidth = rr(rng, 2.4, 4.6); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x, y);
+    while (y < h + 8) { y += rr(rng, 26, 60); x += rr(rng, -42, 42); ctx.lineTo(x, y); }
+    ctx.stroke();
+  }
+  for (let i = 0; i < 340; i++) {
+    // denser toward the top, thinning to tendrils at the bottom
+    const x = rng() * w, y = Math.pow(rng(), 1.35) * h;
+    const s = rr(rng, 9, 26) * (1 - y / h * 0.35);
+    const a = rng() * Math.PI * 2;
+    const tone = pick(rng, ['#1e3a1c', '#274a22', '#2f5528', '#1a3018', '#3a6230', '#24401f']);
+    ctx.save(); ctx.translate(x, y); ctx.rotate(a);
+    ctx.fillStyle = tone;
+    ctx.beginPath();
+    ctx.moveTo(0, -s);
+    ctx.quadraticCurveTo(s * 0.72, -s * 0.3, 0, s);
+    ctx.quadraticCurveTo(-s * 0.72, -s * 0.3, 0, -s);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(140,170,110,0.4)'; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(0, -s * 0.9); ctx.lineTo(0, s * 0.9); ctx.stroke();
+    // wet sheen dot
+    ctx.fillStyle = 'rgba(200,220,225,0.28)';
+    ctx.beginPath(); ctx.arc(-s * 0.22, -s * 0.34, s * 0.16, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+}
+
+function paintSackcloth(ctx, w, h, rng) {
+  ctx.fillStyle = '#8a764f'; ctx.fillRect(0, 0, w, h);
+  // woven jute: crosshatch threads with per-thread tone jitter
+  for (let y = 0; y < h; y += 5) {
+    ctx.fillStyle = `rgba(${rng() < 0.5 ? '60,48,28' : '196,172,124'},${rr(rng, 0.14, 0.34)})`;
+    ctx.fillRect(0, y, w, 2.4);
+  }
+  for (let x = 0; x < w; x += 5) {
+    ctx.fillStyle = `rgba(${rng() < 0.5 ? '60,48,28' : '196,172,124'},${rr(rng, 0.1, 0.28)})`;
+    ctx.fillRect(x, 0, 2.4, h);
+  }
+  blotches(ctx, w, h, rng, 26, ['rgba(70,56,32,A)', 'rgba(40,34,20,A)', 'rgba(170,148,104,A)'], 36, 170, 0.42);
+  // stencilled goods marking, half worn away
+  ctx.fillStyle = 'rgba(122,46,29,0.75)'; ctx.fillRect(0, h * 0.3, w, 10);
+  ctx.fillStyle = 'rgba(29,59,42,0.7)'; ctx.fillRect(0, h * 0.3 + 16, w, 6);
+  paintedText(ctx, 'BHAIRAVPUR', w / 2, h * 0.48, 54, 'rgba(52,40,24,0.85)', rng, '#8a764f', { spacing: 6, wear: 0.9 });
+  paintedText(ctx, '50 KG', w / 2, h * 0.62, 44, 'rgba(52,40,24,0.8)', rng, '#8a764f', { spacing: 4, wear: 0.9 });
+  // stitched seam + damp foot
+  ctx.strokeStyle = 'rgba(52,40,24,0.7)'; ctx.lineWidth = 3; ctx.setLineDash([12, 9]);
+  ctx.beginPath(); ctx.moveTo(0, 26); ctx.lineTo(w, 26); ctx.stroke();
+  ctx.setLineDash([]);
+  dampBottom(ctx, w, h, rng, 0.24, 0.5);
+  grain(ctx, w, h, rng, 4600, 0.15, true);
+}
+
+function paintSky(ctx, w, h, rng) {
+  // monsoon night on a dome: canvas middle = horizon, top = zenith
+  const g = ctx.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0, '#03060b');
+  g.addColorStop(0.28, '#081118');
+  g.addColorStop(0.44, '#13211f');
+  g.addColorStop(0.5, '#2b3b30');
+  g.addColorStop(0.55, '#16211a');
+  g.addColorStop(1, '#0a100c');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+  // distant town / yard glow smudge at the horizon on one side
+  const glow = ctx.createRadialGradient(w * 0.72, h * 0.5, 10, w * 0.72, h * 0.5, w * 0.42);
+  glow.addColorStop(0, 'rgba(214,164,92,0.20)');
+  glow.addColorStop(1, 'rgba(214,164,92,0)');
+  ctx.fillStyle = glow; ctx.fillRect(0, 0, w, h);
+  // ragged cloud bands: darker bellies, faintly lit tops
+  for (let i = 0; i < 90; i++) {
+    const y = Math.pow(rng(), 1.25) * h * 0.52, cw = rr(rng, 120, 460), ch = rr(rng, 12, 44);
+    const x = rng() * w;
+    const cg = ctx.createRadialGradient(x, y, 0, x, y, cw / 2);
+    const dark = rng() < 0.62;
+    cg.addColorStop(0, dark ? `rgba(4,8,10,${rr(rng, 0.25, 0.55)})` : `rgba(96,116,120,${rr(rng, 0.08, 0.2)})`);
+    cg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = cg;
+    ctx.beginPath(); ctx.ellipse(x, y, cw / 2, ch, 0, 0, Math.PI * 2); ctx.fill();
+    // wrap horizontally so the dome seam is invisible
+    ctx.beginPath(); ctx.ellipse(x - w, y, cw / 2, ch, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(x + w, y, cw / 2, ch, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  // a few stars drowned in murk, only high up
+  for (let i = 0; i < 55; i++) {
+    const y = Math.pow(rng(), 2) * h * 0.4;
+    ctx.fillStyle = `rgba(220,232,240,${rr(rng, 0.05, 0.28) * (1 - y / (h * 0.45))})`;
+    ctx.fillRect(rng() * w, y, rr(rng, 1, 2.2), rr(rng, 1, 2.2));
+  }
+  grain(ctx, w, h, rng, 9000, 0.05, true);
+}
+
+function paintFogPuff(ctx, w, h, rng) {
+  ctx.clearRect(0, 0, w, h);
+  for (let i = 0; i < 26; i++) {
+    const x = w / 2 + (rng() - 0.5) * w * 0.55;
+    const y = h / 2 + (rng() - 0.5) * h * 0.4;
+    const r = rr(rng, w * 0.14, w * 0.34);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(255,255,255,${rr(rng, 0.05, 0.13)})`);
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.ellipse(x, y, r, r * 0.5, 0, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
 // ---------- signboard maker ----------
 function makeSignTexture(THREE, text, sub, opts, seed) {
   const o = opts || {};
@@ -1481,6 +1798,16 @@ function finishTexture(THREE, canvas) {
   return tex;
 }
 
+// roughness / data maps: linear, no sRGB decode
+function finishDataTexture(THREE, canvas) {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 // ---------- public API ----------
 export function makeTextures(THREE) {
   let seed = 3171911;
@@ -1489,10 +1816,29 @@ export function makeTextures(THREE) {
     painter(ctx, w, h, makeRng(seed += 7919));
     return finishTexture(THREE, canvas);
   };
+  // colour + matching roughness map painted in one pass (wet ground sheen)
+  const buildPair = (w, h, painter) => {
+    const [canvas, ctx] = makeCanvas(w, h);
+    const [rcanvas, rctx] = makeCanvas(w, h);
+    painter(ctx, w, h, makeRng(seed += 7919), rctx);
+    return [finishTexture(THREE, canvas), finishDataTexture(THREE, rcanvas)];
+  };
+  const [platformStone, platformStoneRough] = buildPair(512, 512, paintPlatformStone);
+  const [ballast, ballastRough] = buildPair(512, 512, paintBallast);
+  const [wetEarth, wetEarthRough] = buildPair(512, 512, paintWetEarth);
+  const [grassGround, grassGroundRough] = buildPair(512, 512, paintGrassGround);
 
   const textures = {
     concrete: build(512, 512, paintConcrete),
-    platformStone: build(512, 512, paintPlatformStone),
+    platformStone, platformStoneRough,
+    wetEarth, wetEarthRough,
+    grassGround, grassGroundRough,
+    bark: build(256, 512, paintBark),
+    grassTuft: build(256, 256, paintGrassTuft),
+    leafCluster: build(384, 384, paintLeafCluster),
+    sackcloth: build(512, 512, paintSackcloth),
+    sky: build(1024, 512, paintSky),
+    fogPuff: build(256, 128, paintFogPuff),
     wallPlaster: build(512, 512, paintWallPlaster),
     wallGreen: build(512, 512, paintWallGreen),
     brick: build(512, 512, paintBrick),
@@ -1503,7 +1849,7 @@ export function makeTextures(THREE) {
     paper: build(512, 704, paintPaper),
     marbleFloor: build(512, 512, paintMarbleFloor),
     tiles: build(512, 512, paintTiles),
-    ballast: build(512, 512, paintBallast),
+    ballast, ballastRough,
     roofTiles: build(512, 512, paintRoofTiles),
     posterA: build(512, 768, paintPosterA),
     posterB: build(512, 768, paintPosterB),

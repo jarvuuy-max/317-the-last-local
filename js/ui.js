@@ -5,6 +5,8 @@
 // constructor; main.js drives gameplay and calls the setters.
 // ============================================================
 
+import { GameAudio } from './audio.js';
+
 const SETTINGS_KEY = 'lastlocal.settings';
 
 const DEFAULT_SETTINGS = {
@@ -12,6 +14,7 @@ const DEFAULT_SETTINGS = {
   sensitivity: 1,
   volume: 0.8,
   subtitles: true,
+  narration: true,
   reducedFlashing: false,
   invertY: false,
 };
@@ -66,6 +69,14 @@ export class UI {
     this._crouchOn = false;
     this._sprintOn = false;
     this._torchOn = false;
+    // v1.1 narration state
+    this._audio = null;          // shared GameAudio if coordinator wires it
+    this._ownAudio = null;       // fallback GameAudio for cues only
+    this._voice = null;
+    this._narrToken = 0;         // bumped to invalidate a narration run
+    this._narrating = null;      // 'intro' | 'ending' | null
+    this._introCardCount = 0;
+    this._initNarration();
 
     this._cacheDom();
     this._loadSettings();
@@ -112,6 +123,7 @@ export class UI {
       difficultyRow: $('difficulty-row'),
       introScreen: $('screen-intro'),
       introText: $('intro-text'),
+      introHint: $('intro-hint'),
       documentTitle: $('document-title'),
       documentBody: $('document-body'),
       howtoBody: $('howto-body'),
@@ -130,6 +142,7 @@ export class UI {
       setSensitivity: $('set-sensitivity'),
       setVolume: $('set-volume'),
       setSubtitles: $('set-subtitles'),
+      setNarration: $('set-narration'),
       setReducedFlashing: $('set-reduced-flashing'),
       setInvertY: $('set-invert-y'),
     };
@@ -155,7 +168,11 @@ export class UI {
       if (this.el.btnContinue?.disabled) return;
       this.cb.onContinue?.();
     });
-    this._on('btn-newgame', 'click', () => this.cb.onNewGame?.(this.difficulty));
+    this._on('btn-newgame', 'click', () => {
+      // This click is the user gesture that unlocks speech + audio.
+      this._primeNarration();
+      this.cb.onNewGame?.(this.difficulty);
+    });
     this._on('btn-howto', 'click', () => this.showScreen('howto'));
     this._on('btn-settings', 'click', () => this.showScreen('settings'));
     this._on('btn-credits', 'click', () => this.showScreen('credits'));
@@ -191,6 +208,7 @@ export class UI {
     this._on('btn-skip-intro', 'click', (e) => {
       e.stopPropagation();
       this.introSkipped = true;
+      this.cancelNarration(); // speech stops now, not at line end
       this.cb.onSkipIntro?.();
       this._introFinish?.(true);
     });
@@ -249,7 +267,8 @@ export class UI {
   _wireSettings() {
     const inputs = [
       this.el.setQuality, this.el.setSensitivity, this.el.setVolume,
-      this.el.setSubtitles, this.el.setReducedFlashing, this.el.setInvertY,
+      this.el.setSubtitles, this.el.setNarration,
+      this.el.setReducedFlashing, this.el.setInvertY,
     ].filter(Boolean);
     for (const input of inputs) {
       const event = input.type === 'range' ? 'input' : 'change';
@@ -272,6 +291,7 @@ export class UI {
       sensitivity: clamp(parseFloat(el.setSensitivity?.value) || 1, 0.3, 2.2),
       volume: clamp01(parseFloat(el.setVolume?.value)),
       subtitles: el.setSubtitles ? !!el.setSubtitles.checked : true,
+      narration: el.setNarration ? !!el.setNarration.checked : true,
       reducedFlashing: !!el.setReducedFlashing?.checked,
       invertY: !!el.setInvertY?.checked,
     };
@@ -284,6 +304,7 @@ export class UI {
     s.sensitivity = clamp(Number(s.sensitivity) || 1, 0.3, 2.2);
     s.volume = clamp01(s.volume);
     s.subtitles = !!s.subtitles;
+    s.narration = s.narration === undefined ? true : !!s.narration;
     s.reducedFlashing = !!s.reducedFlashing;
     s.invertY = !!s.invertY;
     this.settings = s;
@@ -293,6 +314,7 @@ export class UI {
     if (el.setSensitivity) el.setSensitivity.value = String(s.sensitivity);
     if (el.setVolume) el.setVolume.value = String(s.volume);
     if (el.setSubtitles) el.setSubtitles.checked = s.subtitles;
+    if (el.setNarration) el.setNarration.checked = s.narration;
     if (el.setReducedFlashing) el.setReducedFlashing.checked = s.reducedFlashing;
     if (el.setInvertY) el.setInvertY.checked = s.invertY;
 
@@ -304,6 +326,8 @@ export class UI {
   _applySettingsSideEffects() {
     document.body.classList.toggle('reduced-flashing', !!this.settings.reducedFlashing);
     if (!this.settings.subtitles) this._hideSubtitle();
+    if (!this.settings.narration) this.cancelNarration();
+    this._ownAudio?.setVolume?.(this.settings.volume);
   }
 
   // ---------------------------------------------------------- screens
@@ -328,8 +352,17 @@ export class UI {
       }
     }
 
-    if (name === 'intro' && this.currentScreen !== 'intro') this.introSkipped = false;
+    if (name === 'intro' && this.currentScreen !== 'intro') {
+      this.introSkipped = false;
+      this._introCardCount = 0;
+    }
     if (name === 'title') this.introSkipped = false;
+    // Leaving a narrated screen kills the voice immediately. Re-showing
+    // the same screen (main does this after showEnding) must not.
+    if (name !== this.currentScreen &&
+        ['title', 'pause', 'gameover', 'ending', 'none', 'loading', 'nogl'].includes(name)) {
+      this.cancelNarration();
+    }
 
     for (const [screenName, node] of Object.entries(this.screens)) {
       if (!node) continue;
@@ -539,13 +572,300 @@ export class UI {
     this.el.subtitle?.classList.add('hidden');
   }
 
+  // ---------------------------------------------------------- narration (v1.1)
+  // Spoken voice over intro cards + ending cards via speechSynthesis.
+  // The card text is always on screen (subtitles); words brighten as the
+  // voice reaches them. Every failure path (no API, no voices, headless,
+  // onend never firing) degrades to timed text with zero errors.
+
+  /** Optional: share main.js's GameAudio so cues use the same context.
+   *  Without it, UI lazily creates its own GameAudio for cues only;
+   *  main's ambience (drone/rain) still runs underneath either way. */
+  setAudio(audio) { this._audio = audio || null; }
+
+  _initNarration() {
+    try {
+      const synth = window.speechSynthesis;
+      if (synth) {
+        this._pickVoice();
+        synth.addEventListener?.('voiceschanged', () => this._pickVoice());
+      }
+    } catch { /* no speech in this browser — text-only */ }
+  }
+
+  _primeNarration() {
+    // Called inside the New Game click: the gesture that unlocks speech.
+    try {
+      window.speechSynthesis?.cancel();
+      this._pickVoice();
+    } catch { /* ignore */ }
+  }
+
+  _pickVoice() {
+    try {
+      const voices = window.speechSynthesis?.getVoices?.() || [];
+      if (!voices.length) return null;
+      const MALE = ['david', 'daniel', 'george', 'ryan', 'christopher', 'eric',
+        'guy', 'male', 'ravi', 'hemant', 'prabhat', 'arjun', 'brian', 'arthur',
+        'fred', 'alex', 'thomas', 'james', 'william', 'richard'];
+      const FEMALE = ['zira', 'samantha', 'female', 'priya', 'heera', 'kalpana',
+        'aria', 'jenny', 'michelle', 'sonia', 'neerja', 'veena', 'karen',
+        'moira', 'fiona', 'catherine', 'susan', 'linda', 'eva'];
+      let best = null;
+      let bestScore = -Infinity;
+      for (const v of voices) {
+        const lang = (v.lang || '').toLowerCase().replace('_', '-');
+        const name = (v.name || '').toLowerCase();
+        if (!lang.startsWith('en')) continue;
+        let score = 0;
+        if (lang === 'en-in') score += 40;
+        else if (lang === 'en-gb') score += 32;
+        else if (lang === 'en-us') score += 18;
+        else score += 10;
+        if (MALE.some((m) => name.includes(m))) score += 30;
+        if (FEMALE.some((f) => name.includes(f))) score -= 45;
+        if (name.includes('google uk english male')) score += 18;
+        if (v.localService) score += 4; // local voices don't hit the 15s cutoff
+        if (v.default) score += 2;
+        if (score > bestScore) { bestScore = score; best = v; }
+      }
+      this._voice = best || voices[0];
+      return this._voice;
+    } catch {
+      return null;
+    }
+  }
+
+  _narrationOn() {
+    return !!this.settings.narration && this.settings.volume > 0.01 &&
+      typeof window !== 'undefined' && 'speechSynthesis' in window &&
+      typeof SpeechSynthesisUtterance !== 'undefined';
+  }
+
+  _cueAudio() {
+    try {
+      if (this._audio) { this._audio.init?.(); return this._audio; }
+      if (!this._ownAudio) {
+        this._ownAudio = new GameAudio();
+        this._ownAudio.setVolume(this.settings.volume);
+      }
+      this._ownAudio.init();
+      return this._ownAudio;
+    } catch {
+      return null;
+    }
+  }
+
+  _cue(name) {
+    this.cb.onNarrationCue?.(name);
+    const a = this._cueAudio();
+    try { a?.[name]?.(); } catch { /* cue must never break narration */ }
+  }
+
+  /** Stop speech + narration bed now. Safe to call anytime. */
+  cancelNarration() {
+    this._narrToken++;
+    this._narrating = null;
+    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    try { this._audio?.narrationBedStop?.(); } catch { /* ignore */ }
+    try { this._ownAudio?.narrationBedStop?.(); } catch { /* ignore */ }
+    document.querySelectorAll('.ending-para.speaking')
+      .forEach((p) => p.classList.remove('speaking'));
+  }
+
+  _spokenText(text) {
+    return String(text || '')
+      .replace(/3:17/g, 'three seventeen')
+      .replace(/[“”"]/g, '')
+      .replace(/—/g, ', ')
+      .replace(/\s*\n\s*/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  _estimateSpeechSec(text, rate) {
+    const words = (text.match(/\S+/g) || []).length;
+    const pauses = (text.match(/[.!?]/g) || []).length * 0.35 +
+      (text.match(/,/g) || []).length * 0.16 +
+      (text.match(/\.\.\./g) || []).length * 0.55;
+    return words / (2.45 * rate) + pauses;
+  }
+
+  /**
+   * Speak one chunk; always resolves. onProgress(fraction01) is driven by
+   * boundary events when available, else by elapsed/estimated time.
+   * Resolves early only via cancelNarration() token invalidation.
+   */
+  _speakChunk(text, { rate = 0.72, pitch = 0.4, token, onProgress } = {}) {
+    const estSec = Math.max(1.2, this._estimateSpeechSec(text, rate));
+    const words = (text.match(/\S+/g) || []).length;
+    if (!this._narrationOn()) {
+      // Text-only pacing: readable, not the full spoken duration.
+      const waitMs = clamp(words * 420 + 1100, 3200, 9000);
+      return this._timedWait(waitMs, token, onProgress);
+    }
+    return new Promise((resolve) => {
+      const synth = window.speechSynthesis;
+      const startedAt = performance.now();
+      // Per-chunk floor only: real speech (~570ms/word at rate 0.72)
+      // always exceeds it; it exists for instant-end headless voices.
+      const minMs = clamp(words * 180, 700, 4000);
+      const maxMs = clamp((estSec * 1.45 + 2) * 1000, 5000, 30000);
+      let settled = false;
+      let started = false;
+      let idleChecks = 0;
+      let progressTimer = null;
+      let watchdog = null;
+      let maxTimer = null;
+
+      const done = (how) => {
+        if (settled) return;
+        // A voice that "ends" instantly (headless/no-voice) still holds
+        // the card for a readable minimum — unless we were cancelled.
+        const elapsed = performance.now() - startedAt;
+        if (how !== 'cancelled' && elapsed < minMs) {
+          setTimeout(() => done(how), minMs - elapsed);
+          return;
+        }
+        settled = true;
+        clearInterval(progressTimer);
+        clearInterval(watchdog);
+        clearTimeout(maxTimer);
+        onProgress?.(1);
+        resolve(how);
+      };
+
+      progressTimer = setInterval(() => {
+        if (token !== undefined && token !== this._narrToken) { done('cancelled'); return; }
+        const frac = Math.min(0.98, (performance.now() - startedAt) / (estSec * 1000));
+        onProgress?.(frac);
+      }, 120);
+
+      watchdog = setInterval(() => {
+        if (token !== undefined && token !== this._narrToken) { done('cancelled'); return; }
+        // Chrome sometimes drops onend; if it started and the queue is
+        // now empty twice in a row, the line is over.
+        if (started && !synth.speaking && !synth.pending) {
+          if (++idleChecks >= 2 && performance.now() - startedAt > 900) done('ended');
+        } else {
+          idleChecks = 0;
+        }
+      }, 400);
+      maxTimer = setTimeout(() => done('fallback'), maxMs);
+
+      try {
+        const u = new SpeechSynthesisUtterance(text);
+        const voice = this._voice || this._pickVoice();
+        if (voice) { u.voice = voice; u.lang = voice.lang; }
+        else u.lang = 'en-IN';
+        u.rate = rate;
+        u.pitch = pitch;
+        u.volume = clamp01(this.settings.volume);
+        u.onstart = () => { started = true; };
+        u.onend = () => done('ended');
+        u.onerror = (e) => {
+          // 'interrupted'/'canceled' = our own cancel/advance; anything
+          // else (synthesis-failed, no voices) = fall back to timing.
+          if (e?.error === 'interrupted' || e?.error === 'canceled') done('cancelled');
+          else done('fallback');
+        };
+        u.onboundary = (e) => {
+          if (typeof e.charIndex === 'number' && text.length) {
+            onProgress?.(Math.min(0.98, e.charIndex / text.length));
+          }
+        };
+        synth.speak(u);
+      } catch {
+        done('fallback');
+      }
+    });
+  }
+
+  _timedWait(waitMs, token, onProgress) {
+    return new Promise((resolve) => {
+      const startedAt = performance.now();
+      const timer = setInterval(() => {
+        if (token !== undefined && token !== this._narrToken) {
+          clearInterval(timer);
+          resolve('cancelled');
+          return;
+        }
+        const frac = (performance.now() - startedAt) / waitMs;
+        onProgress?.(Math.min(1, frac));
+        if (frac >= 1) {
+          clearInterval(timer);
+          resolve('timed');
+        }
+      }, 120);
+    });
+  }
+
+  /** Speak a full card/paragraph sentence-by-sentence (avoids Chrome's
+   *  long-utterance cutoff). onProgress gets overall fraction. */
+  async _speakText(text, { rate = 0.72, pitch = 0.4, token, onProgress } = {}) {
+    const spoken = this._spokenText(text);
+    if (!this._narrationOn()) {
+      const words = (spoken.match(/\S+/g) || []).length;
+      return this._timedWait(clamp(words * 330 + 1000, 3400, 8500), token, onProgress);
+    }
+    const chunks = spoken.match(/[^.!?]+[.!?]+["']?\s*|[^.!?]+$/g)
+      ?.map((c) => c.trim()).filter(Boolean) || [spoken];
+    const totalChars = chunks.reduce((n, c) => n + c.length, 0) || 1;
+    let doneChars = 0;
+    for (const chunk of chunks) {
+      if (token !== undefined && token !== this._narrToken) return 'cancelled';
+      const base = doneChars;
+      const how = await this._speakChunk(chunk, {
+        rate, pitch, token,
+        onProgress: (f) => onProgress?.(Math.min(1, (base + f * chunk.length) / totalChars)),
+      });
+      if (how === 'cancelled') return 'cancelled';
+      doneChars += chunk.length;
+      onProgress?.(doneChars / totalChars);
+    }
+    return 'ended';
+  }
+
+  /** Render card text as word spans; returns reveal(fraction01). */
+  _renderIntroWords(node, text) {
+    node.replaceChildren();
+    const spans = [];
+    const lines = String(text || '').split('\n');
+    lines.forEach((line, li) => {
+      if (li > 0) node.appendChild(document.createElement('br'));
+      line.split(/(\s+)/).forEach((part) => {
+        if (!part) return;
+        if (/^\s+$/.test(part)) {
+          node.appendChild(document.createTextNode(' '));
+        } else {
+          const s = document.createElement('span');
+          s.className = 'intro-word';
+          s.textContent = part;
+          node.appendChild(s);
+          spans.push(s);
+        }
+      });
+    });
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) spans.forEach((s) => s.classList.add('spoken'));
+    let revealed = reduced ? spans.length : 0;
+    return (fraction) => {
+      const target = Math.min(spans.length,
+        Math.max(revealed, Math.ceil(fraction * spans.length)));
+      while (revealed < target) spans[revealed++].classList.add('spoken');
+    };
+  }
+
   // ---------------------------------------------------------- intro cards
 
   /**
-   * Fade one cinematic card in; resolves on click / Space / Enter,
-   * after 4.5s, or immediately once the player has pressed Skip.
+   * Fade one cinematic card in and narrate it (v1.1). The card stays
+   * until the voice finishes the line; click / Space / Enter advances
+   * (cancelling that line), Skip cancels everything. Without speech it
+   * falls back to readable text timing. opts: {final, cue} optional —
+   * main.js calls introCard(text) and final/cue are inferred.
    */
-  introCard(text) {
+  introCard(text, opts = {}) {
     if (this.introSkipped) return Promise.resolve();
     if (this.currentScreen !== 'intro') this.showScreen('intro');
     // A still-pending card is finished before the next one starts.
@@ -555,42 +875,90 @@ export class UI {
     const node = this.el.introText;
     if (!screen || !node) return Promise.resolve();
 
-    node.textContent = text || '';
+    const index = ++this._introCardCount;
+    const isFinal = opts.final ?? /waiting for me/i.test(String(text || ''));
+    const reveal = this._renderIntroWords(node, text);
     node.classList.remove('intro-visible');
     void node.offsetWidth;
     node.classList.add('intro-visible');
+    if (this.el.introHint) {
+      this.el.introHint.textContent = this.settings.narration
+        ? 'Listen · Click or press Space'
+        : 'Click or press Space';
+    }
 
     return new Promise((resolve) => {
       let settled = false;
+      let startTimer = null;
       const finish = (immediate = false) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        clearTimeout(startTimer);
         screen.removeEventListener('click', onClick);
         window.removeEventListener('keydown', onKey, true);
         if (this._introFinish === finish) this._introFinish = null;
+        reveal(1);
         node.classList.remove('intro-visible');
         if (immediate || this.introSkipped) resolve();
         else setTimeout(resolve, 380); // let the fade-out breathe
       };
-      const onClick = () => finish();
+      const advance = () => {
+        // Player wants the next line: kill this line's voice, keep bed.
+        this._narrToken++;
+        try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+        finish();
+      };
+      const onClick = () => advance();
       const onKey = (e) => {
         if (e.code === 'Space' || e.code === 'Enter') {
           e.preventDefault();
           e.stopPropagation();
-          finish();
+          advance();
         }
       };
-      const timer = setTimeout(() => finish(), 4500);
       screen.addEventListener('click', onClick);
       window.addEventListener('keydown', onKey, true);
       this._introFinish = finish;
+
+      // Procedural layer: bed under everything, cues between lines,
+      // heartbeat swelling under the final line.
+      this._narrating = 'intro';
+      const token = ++this._narrToken;
+      // Clear any superseded line so voices never queue up behind us.
+      try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+      let speechDelay = 350;
+      if (index === 1) {
+        this._cue('narrationBedStart');
+        this._cue('distantBell');
+        speechDelay = 950;
+      } else if (isFinal) {
+        this._cue('heartbeatSwell');
+        speechDelay = 550;
+      } else if (opts.cue) {
+        this._cue(opts.cue);
+        speechDelay = 700;
+      } else if (index % 2 === 0) {
+        this._cue('whisperBreath');
+        speechDelay = 750;
+      } else {
+        this._cue('distantBell');
+        speechDelay = 800;
+      }
+
+      startTimer = setTimeout(() => {
+        if (settled || this.introSkipped) return;
+        this._speakText(text, {
+          rate: 0.72, pitch: 0.4, token,
+          onProgress: reveal,
+        }).then(() => { if (!settled) finish(); });
+      }, speechDelay);
     });
   }
 
   // ---------------------------------------------------------- endings
 
   showGameOver(title, body) {
+    this.cancelNarration();
     if (this.el.gameoverTitle) this.el.gameoverTitle.textContent = title || 'He found you.';
     if (this.el.gameoverBody) this.el.gameoverBody.textContent = body || '';
     this.letterbox(false);
@@ -622,6 +990,41 @@ export class UI {
     this.letterbox(false);
     this.showScreen('ending');
     this.fadeBlack(false, 1100);
+    // v1.1: same voice reads the ending. Fire-and-forget; leaving for
+    // the title (or anywhere) cancels it via showScreen. The dawn
+    // ending gets no drone bed — it is the one kind sound in the game.
+    this._narrateEnding(kind, title, Array.isArray(paras) ? paras : [paras].filter(Boolean));
+  }
+
+  async _narrateEnding(kind, title, paras) {
+    if (!this._narrationOn()) return; // no voice = silent ending, as before
+    const token = ++this._narrToken;
+    this._narrating = 'ending';
+    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    if (kind !== 'dawn') this._cue('narrationBedStart');
+    const paraNodes = this.el.endingBody
+      ? [...this.el.endingBody.querySelectorAll('.ending-para')]
+      : [];
+    // Let the title land before the voice starts.
+    await this._timedWait(1400, token, null);
+    if (token !== this._narrToken) return;
+    if (title) {
+      const how = await this._speakText(title, { rate: 0.68, pitch: 0.38, token });
+      if (how === 'cancelled' || token !== this._narrToken) return;
+    }
+    for (let i = 0; i < paras.length; i++) {
+      if (token !== this._narrToken) return;
+      paraNodes.forEach((p, j) => p.classList.toggle('speaking', j === i));
+      const how = await this._speakText(paras[i], { rate: 0.76, pitch: 0.42, token });
+      if (how === 'cancelled' || token !== this._narrToken) return;
+      await this._timedWait(650, token, null); // breath between paragraphs
+    }
+    paraNodes.forEach((p) => p.classList.remove('speaking'));
+    if (token === this._narrToken) {
+      this._narrating = null;
+      try { this._audio?.narrationBedStop?.(); } catch { /* ignore */ }
+      try { this._ownAudio?.narrationBedStop?.(); } catch { /* ignore */ }
+    }
   }
 
   // ---------------------------------------------------------- effects

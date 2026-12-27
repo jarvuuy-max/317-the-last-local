@@ -1330,6 +1330,88 @@ export class GameAudio {
     }
   }
 
+  // ------------------------------------------------- narration bed (v1.1)
+  // Procedural layer under the spoken intro/ending narration. The main
+  // ambience (wind/drone/rain) already runs beneath the intro; this adds
+  // a sub-drone you feel in your chest plus one-shot cues between lines.
+  // All methods are safe no-ops before init().
+
+  narrationBedStart() {
+    if (!this.ctx || this._layers.has('narrationBed')) return;
+    const ctx = this.ctx;
+    const layer = this._newLayer('narrationBed');
+    const out = this._layerGain(layer, 1, 2.2);
+    const mk = (freq, gain, detune = 0) => {
+      const o = this._osc(layer, 'sine', freq, detune);
+      const g = ctx.createGain(); g.gain.value = gain;
+      o.connect(g).connect(out);
+      layer.nodes.push(g);
+      return g;
+    };
+    const g1 = mk(41, 0.05);          // sub root — felt more than heard
+    mk(61.7, 0.028, 5);               // fifth, a hair sharp: never settles
+    mk(82.4, 0.012, -7);
+    this._lfo(layer, 0.045, 0.018, g1.gain, 0.05); // slow breathing swell
+    // A whisper of rain close to the ear, under the voice.
+    const src = this._loopNoise(layer, this._noiseBuf, 0.85);
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass'; hp.frequency.value = 3400;
+    const rainG = ctx.createGain(); rainG.gain.value = 0.006;
+    this._lfo(layer, 0.07, 0.0025, rainG.gain, 0.006);
+    src.connect(hp).connect(rainG).connect(out);
+    layer.nodes.push(hp, rainG);
+  }
+
+  narrationBedStop(fade = 1.4) {
+    this._stopLayer('narrationBed', fade);
+  }
+
+  /** One distant station bell. Wrong note, long tail, far platform. */
+  distantBell() {
+    if (!this.ctx) return;
+    const base = rand(392, 415); // around G#4 — never quite in tune
+    const pan = rand(-0.55, 0.55);
+    for (const [mult, g, d] of [[1, 0.055, 4.2], [2.02, 0.028, 2.8], [2.74, 0.02, 2.0], [3.76, 0.01, 1.1], [0.5, 0.02, 4.6]]) {
+      this._tone({
+        f0: base * mult, dur: d, gain: g, attack: 0.003, pan,
+        verb: 1.0, echo: 0.55,
+      });
+    }
+    this._noise({ // clapper tick
+      dur: 0.025, gain: 0.018, type: 'bandpass', f0: 2900, q: 2, pan, verb: 0.6,
+    });
+  }
+
+  /** A breath between lines. No words. Too close, then gone. */
+  whisperBreath() {
+    if (!this.ctx) return;
+    const pan = rand(-0.65, 0.65);
+    // Inhale: band sweeping up. Exhale: band falling, longer, softer.
+    this._noise({
+      dur: 0.55, gain: 0.028, type: 'bandpass', f0: 700, f1: 1650, q: 1.1,
+      attack: 0.34, pan, verb: 0.45,
+    });
+    this._noise({
+      dur: 0.95, gain: 0.02, type: 'bandpass', f0: 1500, f1: 620, q: 1.0,
+      attack: 0.28, when: 0.62, pan: pan * 0.6, verb: 0.5,
+    });
+  }
+
+  /** Heartbeat that grows under the final line: slow, then not slow. */
+  heartbeatSwell(beats = 5) {
+    if (!this.ctx) return;
+    let when = 0.05;
+    let gap = 0.92;
+    for (let i = 0; i < beats; i++) {
+      const k = beats <= 1 ? 1 : i / (beats - 1);
+      const vol = 0.1 + k * 0.3;
+      this._thump(when, vol);
+      this._thump(when + Math.min(0.19, gap * 0.32), vol * 0.62);
+      when += gap;
+      gap = Math.max(0.52, gap * 0.88);
+    }
+  }
+
   // ------------------------------------------------------------------- stop
   stopAll() {
     for (const id of this._timers) clearTimeout(id);

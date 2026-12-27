@@ -534,6 +534,33 @@ body.letterbox #letterbox-top, body.letterbox #letterbox-bottom { height: clamp(
   right: calc(var(--safe-r) + 18px);
   bottom: calc(var(--safe-b) + 18px);
 }
+/* v1.1 narration: words are always present (subtitles), brightening
+   as the voice reaches them. */
+#intro-text .intro-word {
+  opacity: 0.16;
+  filter: blur(1.5px);
+  transition: opacity 0.55s ease, filter 0.55s ease, text-shadow 0.55s ease;
+}
+#intro-text .intro-word.spoken {
+  opacity: 1;
+  filter: blur(0);
+  text-shadow: 0 2px 22px rgba(0, 0, 0, 1), 0 0 18px rgba(224, 164, 88, 0.22);
+}
+body.reduced-flashing #intro-text .intro-word { filter: none; transition-duration: 0.15s; }
+@media (prefers-reduced-motion: reduce) {
+  #intro-text .intro-word { opacity: 1; filter: none; transition: none; }
+}
+/* ending paragraph currently being narrated */
+#ending-body .ending-para {
+  border-left: 2px solid transparent;
+  padding-left: 14px;
+  margin-left: -16px;
+  transition: color 0.6s ease, border-color 0.6s ease;
+}
+#ending-body .ending-para.speaking {
+  color: var(--cream-bright);
+  border-left-color: var(--red-bright);
+}
 
 /* ---------- panels: howto / settings / pause / credits / nogl ---------- */
 
@@ -1371,7 +1398,7 @@ body.touch #interact-prompt { padding-left: 18px; }
 
 #set-quality { min-width: 132px; }
 #set-sensitivity, #set-volume { accent-color: var(--red-bright); }
-#set-subtitles, #set-reduced-flashing, #set-invert-y { flex: none; }
+#set-subtitles, #set-narration, #set-reduced-flashing, #set-invert-y { flex: none; }
 
 #ending-kicker { margin-bottom: 2px; }
 

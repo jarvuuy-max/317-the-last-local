@@ -7,13 +7,15 @@ export const STORY = {
   title: "3:17 — The Last Local",
   tagline: "Some trains are late. This one is ten years late.",
 
+  // Written for spoken narration (v1.1): short sentences, hard stops,
+  // pauses the voice can lean on. Displayed as subtitles while spoken.
   intro: [
-    "Bhairavpur Junction. Rain. No announcements. No people.\nOnly a clock that has not moved in ten years.",
-    "Ten years ago, my sister Anaya took the last local home.\nThe train never arrived. Neither did she.",
-    "The police searched the tracks. The railway searched its files.\nEveryone stopped searching. I did not.",
-    "Tonight a letter came with no stamp and no name.\nOne line, in a child's handwriting: \"Bhaiya, I am still waiting.\"",
-    "So I have come back to the station they closed,\nto the platform where I last saw her wave.",
-    "The clock says 3:17.\nIt has said 3:17 for ten years.\nTonight, it is waiting for me.",
+    "Bhairavpur Junction. Rain. No announcements. No people.\nOnly a clock... that has not moved in ten years.",
+    "My name is Kabir. Ten years ago, my sister Anaya\ntook the last local home. The train never arrived.\nNeither did she.",
+    "The police searched the tracks.\nThe railway searched its files.\nEveryone stopped searching. I did not.",
+    "Tonight, a letter came. No stamp. No name.\nOne line, in a child's handwriting:\n\"Bhaiya... I am still waiting.\"",
+    "So I have come back to the station they closed.\nTo the platform where I last saw her wave.\nThe Signalman is still on duty. He has never left.",
+    "The clock says 3:17.\nIt has said 3:17 for ten years.\nTonight... it is waiting for me.",
   ],
 
   objectives: {
@@ -231,6 +233,7 @@ Pencilled in the margin, in Harilal's hand:
     "Story, design and code built with Muse",
     "Rendered in the browser with Three.js",
     "All sound is procedural — generated live with WebAudio, no audio files",
+    "Narration is spoken live by your device's voice (v1.1) — toggle it in Settings",
     "Bhairavpur Junction, Kabir, Anaya and Harilal are fictional.",
     "This is an original work. No real railway, station or person is depicted.",
     "Thank you for playing. Mind the gap.",

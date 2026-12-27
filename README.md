@@ -108,9 +108,21 @@ js/three.module.js  vendored Three.js r160 (MIT)
 
 ## Status
 
-**v1.0 — complete and playable start to finish**, all three endings included.
+**v1.1 — complete and playable start to finish**, all three endings included.
 Built in one night as a surprise. Bug reports and ending theories welcome
 in Issues — please mark spoilers.
+
+### What's new in v1.1
+- **Creepy intro narration** — a deep, slow voice reads the opening (and the
+  endings) over drone, rain, a distant bell and a heartbeat. Toggle in
+  Settings → Narration voice; subtitles always on.
+- **Living station grounds** — wet earth, ballast and puddles with real sheen,
+  114 trees, bushes, grass and creepers, hand-carts and trolleys with spoked
+  wheels, fences, telegraph poles and wires, village lights, hills, moon and
+  ground fog around Bhairavpur Junction.
+- **The Signalman, rebuilt** — peaked station-master cap, tattered coat with
+  brass buttons, elongated arms, swinging signal lamp, glowing hollow eyes.
+  No veil. No mercy.
 
 ## Credits
 
