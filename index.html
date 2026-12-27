@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>3:17 — The Last Local | A Horror Game in Your Browser</title>
+<meta name="description" content="A first-person psychological horror game set in an abandoned Indian railway station. The last local train never arrived. Tonight, at 3:17, it will. Play free in your browser — no download.">
+<meta property="og:title" content="3:17 — The Last Local">
+<meta property="og:description" content="The last local never arrived. Tonight, at 3:17, it will. A first-person horror game that runs entirely in your browser.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="./assets/og-image.svg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0a0d0b">
+<link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./css/style.css">
+<script type="importmap">
+{ "imports": { "three": "./js/three.module.js" } }
+</script>
+</head>
+<body>
+<canvas id="game-canvas"></canvas>
+
+<!-- post overlays -->
+<div id="vignette"></div>
+<div id="grain"></div>
+<div id="damage-flash"></div>
+<div id="sanity-pulse"></div>
+<div id="letterbox-top" class="letterbox"></div>
+<div id="letterbox-bottom" class="letterbox"></div>
+<div id="fade-black"></div>
+
+<!-- HUD -->
+<div id="hud" class="hidden">
+  <div id="crosshair"></div>
+  <div id="objective-box">
+    <div id="objective-label">OBJECTIVE</div>
+    <div id="objective-text"></div>
+  </div>
+  <div id="hud-top-right">
+    <div id="hud-clock">3:17 AM</div>
+    <div id="hud-pages" title="Station log pages found">▤ 0 / 8</div>
+  </div>
+  <div id="interact-prompt" class="hidden"><span id="interact-key">E</span><span id="interact-label"></span></div>
+  <div id="subtitle" class="hidden"></div>
+  <div id="toast" class="hidden"></div>
+  <div id="bars">
+    <div class="bar-row" id="bar-sanity-row"><span class="bar-label">MIND</span><div class="bar"><div id="bar-sanity" class="bar-fill"></div></div></div>
+    <div class="bar-row" id="bar-battery-row"><span class="bar-label">TORCH</span><div class="bar"><div id="bar-battery" class="bar-fill"></div></div></div>
+    <div class="bar-row" id="bar-stamina-row"><span class="bar-label">BREATH</span><div class="bar"><div id="bar-stamina" class="bar-fill"></div></div></div>
+  </div>
+  <div id="inventory-hud"></div>
+</div>
+
+<!-- touch controls -->
+<div id="touch-controls" class="hidden">
+  <div id="joystick"><div id="joystick-knob"></div></div>
+  <div id="touch-buttons">
+    <button id="btn-interact" class="touch-btn big" aria-label="Interact">USE</button>
+    <button id="btn-flashlight" class="touch-btn" aria-label="Flashlight">TORCH</button>
+    <button id="btn-crouch" class="touch-btn" aria-label="Crouch">CROUCH</button>
+    <button id="btn-sprint" class="touch-btn" aria-label="Sprint">RUN</button>
+  </div>
+  <button id="btn-pause-touch" aria-label="Pause">❚❚</button>
+</div>
+
+<!-- loading -->
+<div id="screen-loading" class="screen">
+  <div class="loading-inner">
+    <div class="loading-clock">3:17</div>
+    <div class="loading-text">The platform is being swept…</div>
+    <div class="loading-bar"><div id="loading-fill"></div></div>
+  </div>
+</div>
+
+<!-- title -->
+<div id="screen-title" class="screen hidden">
+  <div class="title-fog"></div>
+  <div class="title-sweep"></div>
+  <div class="title-inner">
+    <div class="title-kicker">BHAIRAVPUR JUNCTION · PLATFORM 1</div>
+    <h1 class="game-title"><span class="title-time">3:17</span><span class="title-sub">THE LAST LOCAL</span></h1>
+    <p class="title-tagline">The last local never arrived.<br>Tonight, it will.</p>
+    <nav class="menu" id="title-menu">
+      <button class="menu-btn" id="btn-continue">Continue</button>
+      <button class="menu-btn primary" id="btn-newgame">New Game</button>
+      <div id="difficulty-row" class="hidden">
+        <span class="difficulty-label">Difficulty</span>
+        <button class="diff-btn" data-diff="story">Story</button>
+        <button class="diff-btn selected" data-diff="standard">Standard</button>
+        <button class="diff-btn" data-diff="nightmare">Nightmare</button>
+      </div>
+      <button class="menu-btn" id="btn-howto">How to Play</button>
+      <button class="menu-btn" id="btn-settings">Settings</button>
+      <button class="menu-btn" id="btn-credits">Credits</button>
+    </nav>
+    <div class="title-foot">
+      <span>Headphones recommended · Contains flashing lights &amp; sudden sounds</span>
+      <span id="title-version">v1.0</span>
+    </div>
+  </div>
+</div>
+
+<!-- intro cards -->
+<div id="screen-intro" class="screen hidden">
+  <p id="intro-text"></p>
+  <div id="intro-hint">Click or press Space</div>
+  <button id="btn-skip-intro" class="ghost-btn">Skip ▸</button>
+</div>
+
+<!-- how to play -->
+<div id="screen-howto" class="screen panel-screen hidden">
+  <div class="panel">
+    <h2>How to Play</h2>
+    <div id="howto-body"></div>
+    <table class="controls-table">
+      <tr><td>Move</td><td><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / left stick</td></tr>
+      <tr><td>Look</td><td>Mouse / drag right side of screen</td></tr>
+      <tr><td>Interact</td><td><kbd>E</kbd> / USE button</td></tr>
+      <tr><td>Flashlight</td><td><kbd>F</kbd> / TORCH button</td></tr>
+      <tr><td>Sprint</td><td><kbd>Shift</kbd> / RUN button</td></tr>
+      <tr><td>Crouch / hide</td><td><kbd>C</kbd> or <kbd>Ctrl</kbd> / CROUCH button</td></tr>
+      <tr><td>Pause</td><td><kbd>Esc</kbd> / ❚❚ button</td></tr>
+    </table>
+    <p class="panel-note">He hears running. He sees light. Crouch in the dark, torch off, and stay still — or hide inside a steel almirah. Find all 8 pages of the station log if you want the truth.</p>
+    <button class="menu-btn" data-back>Back</button>
+  </div>
+</div>
+
+<!-- settings -->
+<div id="screen-settings" class="screen panel-screen hidden">
+  <div class="panel">
+    <h2>Settings</h2>
+    <label class="setting-row"><span>Graphics quality</span>
+      <select id="set-quality">
+        <option value="auto">Auto</option><option value="low">Low</option>
+        <option value="medium">Medium</option><option value="high">High</option>
+      </select></label>
+    <label class="setting-row"><span>Mouse / touch sensitivity</span>
+      <input type="range" id="set-sensitivity" min="0.3" max="2.2" step="0.05"></label>
+    <label class="setting-row"><span>Volume</span>
+      <input type="range" id="set-volume" min="0" max="1" step="0.05"></label>
+    <label class="setting-row"><span>Subtitles</span>
+      <input type="checkbox" id="set-subtitles"></label>
+    <label class="setting-row"><span>Reduced flashing</span>
+      <input type="checkbox" id="set-reduced-flashing"></label>
+    <label class="setting-row"><span>Invert look (Y)</span>
+      <input type="checkbox" id="set-invert-y"></label>
+    <button class="menu-btn" data-back>Back</button>
+  </div>
+</div>
+
+<!-- pause -->
+<div id="screen-pause" class="screen panel-screen hidden">
+  <div class="panel">
+    <h2>Paused</h2>
+    <p class="panel-note">The clock does not move. It never does.</p>
+    <button class="menu-btn primary" id="btn-resume">Resume</button>
+    <button class="menu-btn" id="btn-pause-settings">Settings</button>
+    <button class="menu-btn" id="btn-pause-howto">How to Play</button>
+    <button class="menu-btn" id="btn-quit-title">Quit to Title</button>
+  </div>
+</div>
+
+<!-- document / note reader -->
+<div id="screen-document" class="screen hidden">
+  <div class="document-paper">
+    <h3 id="document-title"></h3>
+    <div id="document-body"></div>
+    <button class="menu-btn" id="btn-close-document">Put it down</button>
+  </div>
+</div>
+
+<!-- game over -->
+<div id="screen-gameover" class="screen hidden">
+  <div class="ending-inner">
+    <h2 id="gameover-title">He found you.</h2>
+    <p id="gameover-body"></p>
+    <button class="menu-btn primary" id="btn-retry">Try again from checkpoint</button>
+    <button class="menu-btn" id="btn-gameover-title">Title screen</button>
+  </div>
+</div>
+
+<!-- ending -->
+<div id="screen-ending" class="screen hidden">
+  <div class="ending-inner">
+    <div class="ending-kicker" id="ending-kicker">ENDING</div>
+    <h2 id="ending-title"></h2>
+    <div id="ending-body"></div>
+    <div id="ending-stats"></div>
+    <button class="menu-btn primary" id="btn-ending-title">Back to Title</button>
+  </div>
+</div>
+
+<!-- credits -->
+<div id="screen-credits" class="screen panel-screen hidden">
+  <div class="panel">
+    <h2>Credits</h2>
+    <div id="credits-body"></div>
+    <button class="menu-btn" data-back>Back</button>
+  </div>
+</div>
+
+<!-- webgl failure -->
+<div id="screen-nogl" class="screen panel-screen hidden">
+  <div class="panel">
+    <h2>The train cannot reach this browser</h2>
+    <p class="panel-note">3:17 — The Last Local needs WebGL. Please try a modern browser (Chrome, Edge, Firefox or Safari) with hardware acceleration enabled.</p>
+  </div>
+</div>
+
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>
