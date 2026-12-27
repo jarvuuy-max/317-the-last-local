@@ -76,6 +76,8 @@ export class UI {
     this._narrToken = 0;         // bumped to invalidate a narration run
     this._narrating = null;      // 'intro' | 'ending' | null
     this._introCardCount = 0;
+    this._narrAudio = null;      // v1.2 pre-recorded narration element
+    this._narrPreload = {};      // src -> Audio (intro preloaded)
     this._initNarration();
 
     this._cacheDom();
@@ -584,13 +586,90 @@ export class UI {
   setAudio(audio) { this._audio = audio || null; }
 
   _initNarration() {
+    // v1.2: narration is pre-recorded Indian English MP3s shipped with
+    // the game (assets/narration/) — same accent on every device.
+    // speechSynthesis remains only as a fallback if a file fails.
     try {
       const synth = window.speechSynthesis;
       if (synth) {
         this._pickVoice();
         synth.addEventListener?.('voiceschanged', () => this._pickVoice());
       }
-    } catch { /* no speech in this browser — text-only */ }
+    } catch { /* fallback voice unavailable — MP3s still play */ }
+    this._preloadNarration();
+  }
+
+  _preloadNarration() {
+    try {
+      for (let i = 1; i <= 6; i++) {
+        const src = `assets/narration/intro-${i}.mp3`;
+        if (!this._narrPreload[src]) {
+          const a = new Audio(src);
+          a.preload = 'auto';
+          this._narrPreload[src] = a;
+        }
+      }
+    } catch { /* preload is best-effort */ }
+  }
+
+  _stopNarrAudio() {
+    try {
+      if (this._narrAudio) {
+        this._narrAudio.pause();
+        this._narrAudio.currentTime = 0;
+      }
+    } catch { /* ignore */ }
+    this._narrAudio = null;
+  }
+
+  /** Play a pre-recorded narration MP3; word reveal follows playback.
+   *  Falls back to device speech, then timed text, on any failure. */
+  _playNarrationFile(src, { token, onProgress, fallbackText } = {}) {
+    if (!this._narrationOn()) {
+      const words = (String(fallbackText || '').match(/\S+/g) || []).length;
+      return this._timedWait(clamp(words * 270 + 800, 2600, 6800), token, onProgress);
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const done = (how) => {
+        if (settled) return;
+        settled = true;
+        clearInterval(timer);
+        if (how === 'ended') onProgress?.(1);
+        resolve(how);
+      };
+      const fallback = () => {
+        if (settled) return;
+        settled = true;
+        clearInterval(timer);
+        this._speakText(fallbackText || '', { token, onProgress }).then(resolve);
+      };
+      let audio;
+      try {
+        audio = this._narrPreload[src] || new Audio(src);
+        this._narrPreload[src] = audio;
+        audio.pause();
+        audio.currentTime = 0;
+        audio.volume = clamp01(this.settings.volume);
+        audio.playbackRate = 0.92; // Yuvii: a little slower than normal pace
+        this._narrAudio = audio;
+      } catch { fallback(); return; }
+      audio.onended = () => done('ended');
+      audio.onerror = () => fallback();
+      timer = setInterval(() => {
+        if (token !== undefined && token !== this._narrToken) {
+          this._stopNarrAudio();
+          done('cancelled');
+          return;
+        }
+        if (audio.duration > 0) {
+          onProgress?.(Math.min(0.98, audio.currentTime / audio.duration));
+        }
+      }, 120);
+      const playPromise = audio.play();
+      if (playPromise?.catch) playPromise.catch(() => fallback());
+    });
   }
 
   _primeNarration() {
@@ -639,9 +718,8 @@ export class UI {
   }
 
   _narrationOn() {
-    return !!this.settings.narration && this.settings.volume > 0.01 &&
-      typeof window !== 'undefined' && 'speechSynthesis' in window &&
-      typeof SpeechSynthesisUtterance !== 'undefined';
+    // v1.2: MP3 narration needs no device voice at all.
+    return !!this.settings.narration && this.settings.volume > 0.01;
   }
 
   _cueAudio() {
@@ -668,6 +746,7 @@ export class UI {
   cancelNarration() {
     this._narrToken++;
     this._narrating = null;
+    this._stopNarrAudio();
     try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
     try { this._audio?.narrationBedStop?.(); } catch { /* ignore */ }
     try { this._ownAudio?.narrationBedStop?.(); } catch { /* ignore */ }
@@ -806,7 +885,8 @@ export class UI {
    *  long-utterance cutoff). onProgress gets overall fraction. */
   async _speakText(text, { rate = 0.95, pitch = 0.75, token, onProgress } = {}) {
     const spoken = this._spokenText(text);
-    if (!this._narrationOn()) {
+    if (!this._narrationOn() || !window.speechSynthesis ||
+        typeof SpeechSynthesisUtterance === 'undefined') {
       const words = (spoken.match(/\S+/g) || []).length;
       return this._timedWait(clamp(words * 270 + 800, 2600, 6800), token, onProgress);
     }
@@ -907,6 +987,7 @@ export class UI {
       const advance = () => {
         // Player wants the next line: kill this line's voice, keep bed.
         this._narrToken++;
+        this._stopNarrAudio();
         try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
         finish();
       };
@@ -949,9 +1030,8 @@ export class UI {
 
       startTimer = setTimeout(() => {
         if (settled || this.introSkipped) return;
-        this._speakText(text, {
-          rate: 0.95, pitch: 0.75, token,
-          onProgress: reveal,
+        this._playNarrationFile(`assets/narration/intro-${index}.mp3`, {
+          token, onProgress: reveal, fallbackText: text,
         }).then(() => { if (!settled) finish(); });
       }, speechDelay);
     });
@@ -1010,14 +1090,12 @@ export class UI {
     // Let the title land before the voice starts.
     await this._timedWait(1400, token, null);
     if (token !== this._narrToken) return;
-    if (title) {
-      const how = await this._speakText(title, { rate: 0.92, pitch: 0.72, token });
-      if (how === 'cancelled' || token !== this._narrToken) return;
-    }
     for (let i = 0; i < paras.length; i++) {
       if (token !== this._narrToken) return;
       paraNodes.forEach((p, j) => p.classList.toggle('speaking', j === i));
-      const how = await this._speakText(paras[i], { rate: 0.95, pitch: 0.75, token });
+      const how = await this._playNarrationFile(
+        `assets/narration/ending-${kind}-${i + 1}.mp3`,
+        { token, fallbackText: i === 0 && title ? `${title}. ${paras[i]}` : paras[i] });
       if (how === 'cancelled' || token !== this._narrToken) return;
       await this._timedWait(650, token, null); // breath between paragraphs
     }

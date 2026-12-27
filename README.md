@@ -1,6 +1,7 @@
 <div align="center">
 
-<img src="./assets/banner.svg" alt="3:17 — The Last Local" width="100%">
+<img src="./assets/            artwork + narration MP3s
+banner.svg" alt="3:17 — The Last Local" width="100%">
 
 # 3:17 — The Last Local
 
@@ -108,9 +109,15 @@ js/three.module.js  vendored Three.js r160 (MIT)
 
 ## Status
 
-**v1.1 — complete and playable start to finish**, all three endings included.
+**v1.2 — complete and playable start to finish**, all three endings included.
 Built in one night as a surprise. Bug reports and ending theories welcome
 in Issues — please mark spoilers.
+
+### What's new in v1.2
+
+- Narration is now **pre-recorded Indian English** shipped with the game
+  (`assets/narration/`) — the same deep Indian voice at a normal pace on
+  every device, no dependence on your browser's built-in voices.
 
 ### What's new in v1.1.1
 
